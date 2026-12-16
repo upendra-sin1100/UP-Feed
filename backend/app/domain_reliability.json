@@ -1,0 +1,20 @@
+{
+  "trusted_domains": {
+    "apnews.com": "ap",
+    "reuters.com": "reuters",
+    "bbc.com": "bbc",
+    "bbc.co.uk": "bbc",
+    "theguardian.com": "guardian",
+    "afp.com": "afp",
+    "factcheck.org": "factcheck.org",
+    "fullfact.org": "fullfact.org",
+    "politifact.com": "politifact.com",
+    "snopes.com": "snopes.com"
+  },
+  "untrusted_domains": [],
+  "scores": {
+    "trusted": 1.0,
+    "untrusted": 0.0,
+    "unknown": 0.5
+  }
+}

@@ -86,6 +86,26 @@ class SavedTests(unittest.TestCase):
             database('GET', 'upfeed_bookmarks', Identity(A, 'user-jwt'))
         self.assertEqual(request.call_args.kwargs['headers']['Authorization'], 'Bearer user-jwt')
 
+    def test_bookmark_stores_full_snapshot_including_verdict(self):
+        self.authenticate()
+        snapshot = {
+            'title': 'Snapshot story',
+            'url': 'https://example.org/snapshot',
+            'image_url': 'https://example.org/cover.jpg',
+            'source': 'Example News',
+            'description': 'Full publisher description.',
+            'verdict': 'verified',
+        }
+        with patch('app.saved.database', return_value=[{'id': 9, 'user_id': A, **snapshot}]) as db:
+            response = self.client.post('/api/bookmarks', json=snapshot)
+        self.assertEqual(response.status_code, 200)
+        payload = db.call_args.kwargs['payload']
+        for field, expected in snapshot.items():
+            self.assertEqual(payload[field], expected)
+
+        bad = self.client.post('/api/bookmarks', json={**snapshot, 'verdict': 'fake'})
+        self.assertEqual(bad.status_code, 422)
+
 
 if __name__ == '__main__':
     unittest.main()

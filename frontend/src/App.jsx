@@ -9,7 +9,7 @@ import AuthModal from './AuthModal'
 import { Search, Sun, Moon, RefreshCw, ArrowUpRight, Bookmark, Newspaper } from 'lucide-react'
 
 const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
-const REFRESH_INTERVAL = 5 * 60 * 1000 // Check for a fresh edition every five minutes
+const REFRESH_INTERVAL = 3 * 60 * 1000 // Poll for fresh stories every 3 minutes
 
 // ── Primary tabs (always visible) ────────────────────────────────────────────
 const PRIMARY_TABS = [
@@ -34,6 +34,35 @@ const MORE_TABS = [
 ]
 
 const ALL_TABS = [...PRIMARY_TABS, ...MORE_TABS]
+const INTEREST_OPTIONS = [
+  { value: 'technology', label: 'AI/Tech' },
+  { value: 'entertainment', label: 'Movies' },
+  { value: 'gaming', label: 'Games' },
+  { value: 'trending', label: 'Trending' },
+  { value: 'world', label: 'World' },
+  { value: 'science', label: 'Science' },
+  { value: 'business', label: 'Business' },
+  { value: 'health', label: 'Health' },
+  { value: 'sports', label: 'Sports' },
+  { value: 'politics', label: 'Politics' },
+  { value: 'india', label: 'India' },
+  { value: 'stock-market', label: 'Stock Market' },
+  { value: 'environment', label: 'Environment' },
+  { value: 'cryptocurrency', label: 'Cryptocurrency' },
+  { value: 'automobile', label: 'Automobile' },
+]
+const EMPTY_PREFERENCES = {
+  interests: [],
+  allow_unverified_push: false,
+  onboarding_complete: false,
+}
+
+function decodeVapidPublicKey(value) {
+  const padding = '='.repeat((4 - value.length % 4) % 4)
+  const base64 = (value + padding).replace(/-/g, '+').replace(/_/g, '/')
+  const raw = window.atob(base64)
+  return Uint8Array.from(raw, character => character.charCodeAt(0))
+}
 
 // ── Toast ─────────────────────────────────────────────────────────────────────
 let _toastId = 0
@@ -164,7 +193,7 @@ function CollectionModal({ collections, onSelect, onCreateNew, onClose }) {
             <div className="collection-list">
               {collections.map(c => (
                 <button key={c.id} className="collection-item" disabled={saving || creating} onClick={() => save(c.id)}>
-                  <span className="col-dot" style={{ background: c.color || '#c4451e' }} />
+                  <span className="col-dot" style={{ background: c.color || 'var(--accent)' }} />
                   {c.name}
                 </button>
               ))}
@@ -186,6 +215,101 @@ function CollectionModal({ collections, onSelect, onCreateNew, onClose }) {
   )
 }
 
+function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
+  const dialogRef = useRef(null)
+  const [selected, setSelected] = useState(preferences.interests || [])
+  const [allowUnverified, setAllowUnverified] = useState(Boolean(preferences.allow_unverified_push))
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const previous = document.activeElement
+    dialogRef.current?.querySelector('button')?.focus()
+    return () => previous?.focus()
+  }, [])
+
+  const toggleInterest = interest => {
+    setSelected(current => current.includes(interest)
+      ? current.filter(value => value !== interest)
+      : [...current, interest])
+  }
+  const save = async interests => {
+    if (saving) return
+    setSaving(true)
+    setError('')
+    try {
+      await onSave({ interests, allow_unverified_push: allowUnverified })
+    } catch (saveError) {
+      setError(saveError.message || 'Could not save your preferences.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="overlay overlay--save" onClick={() => !saving && onClose()}>
+      <section
+        className="collection-modal preferences-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="preferences-title"
+        ref={dialogRef}
+        onClick={event => event.stopPropagation()}
+        onKeyDown={event => {
+          if (event.key === 'Escape' && !saving) onClose()
+          if (event.key === 'Tab') {
+            const controls = [...dialogRef.current.querySelectorAll('button:not(:disabled), input:not(:disabled)')]
+            const first = controls[0], last = controls.at(-1)
+            if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
+            if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+          }
+        }}
+      >
+        <div className="collection-modal__header">
+          <span id="preferences-title">{isOnboarding ? 'Make UpFeed yours' : 'Your interests'}</span>
+          <button type="button" className="close-x" aria-label="Close preferences" onClick={() => !saving && onClose()}>✕</button>
+        </div>
+        <div className="preferences-modal__content">
+          <p className="preferences-modal__intro">Choose what you care about. Other categories will still appear in your feed.</p>
+          <div className="interest-options" aria-label="Choose your interests">
+            {INTEREST_OPTIONS.map(option => (
+              <button
+                type="button"
+                key={option.value}
+                className={`interest-option ${selected.includes(option.value) ? 'interest-option--selected' : ''}`}
+                aria-pressed={selected.includes(option.value)}
+                disabled={saving}
+                onClick={() => toggleInterest(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <label className="unverified-interest">
+            <input
+              type="checkbox"
+              checked={allowUnverified}
+              disabled={saving}
+              onChange={event => setAllowUnverified(event.target.checked)}
+            />
+            <span>Allow push notifications for unverified articles</span>
+          </label>
+          {error && <p className="auth-error" role="alert">{error}</p>}
+          <div className="preferences-modal__actions">
+            {isOnboarding && (
+              <button type="button" className="auth-switch" disabled={saving} onClick={() => save([])}>
+                Skip for now
+              </button>
+            )}
+            <button type="button" className="auth-submit" disabled={saving} onClick={() => save(selected)}>
+              {saving ? 'Saving…' : 'Save preferences'}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  )
+}
+
 // ── Main App ──────────────────────────────────────────────────────────────────
 export default function App() {
   const { user, session, loading: authLoading, configured } = useAuth()
@@ -197,6 +321,9 @@ export default function App() {
     window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
   }, [showWelcome, user])
   const [authOpen, setAuthOpen] = useState(false)
+  const [preferencesOpen, setPreferencesOpen] = useState(false)
+  const [pushEnabling, setPushEnabling] = useState(false)
+  const [preferencesState, setPreferencesState] = useState({ userId: null, data: EMPTY_PREFERENCES, loaded: false })
   const [pendingSave, setPendingSave] = useState(null)
   const [library, setLibrary] = useState({ userId: null, collections: [], bookmarks: [] })
   const collections = user && library.userId === user.id ? library.collections : []
@@ -206,20 +333,36 @@ export default function App() {
   const [activeColl, setActiveColl] = useState(null)
   const [busyIds, setBusyIds] = useState([])
   const [readerData, setReaderData] = useState(null)
+  const [readerArticle, setReaderArticle] = useState(null)
+  const [readerImageFailed, setReaderImageFailed] = useState(false)
+  const [verdictDetailsOpen, setVerdictDetailsOpen] = useState(false)
   const [readerHindi, setReaderHindi] = useState(null)
   const [readerTranslating, setReaderTranslating] = useState(false)
   const [isReading, setIsReading] = useState(false)
   const [readerUrl, setReaderUrl] = useState(null)
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [speakLang, setSpeakLang] = useState('en')      // 'en' | 'hi'
-  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('upfeed-theme') === 'dark')
+  const [darkMode, setDarkMode] = useState(() => {
+    try {
+      const saved = localStorage.getItem('upfeed-theme')
+      if (saved === 'light' || saved === 'dark') return saved === 'dark'
+      if (typeof window !== 'undefined' && window.matchMedia) {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches
+      }
+    } catch {
+      // Ignore storage/matchMedia errors
+    }
+    return document.documentElement.getAttribute('data-theme') === 'dark'
+  })
   const [searchQuery, setSearchQuery] = useState('')
   const [committedQuery, setCommittedQuery] = useState('')
   const searchActive = Boolean(committedQuery)
   const setSearchActive = () => setCommittedQuery('')
-  const [freshAvailable, setFreshAvailable] = useState(false)
+  const [freshScope, setFreshScope] = useState(null)
   const [collPickerFor, setCollPickerFor] = useState(null)
   const [sortMode, setSortMode] = useState('latest')
+  const [verifiedOnly, setVerifiedOnly] = useState(false)
+  const [factchecksByUrl, setFactchecksByUrl] = useState({})
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMenuStyle, setMoreMenuStyle] = useState(null)
 
@@ -235,12 +378,74 @@ export default function App() {
 
   const isSavedView = activeTab === 'saved'
   const activeTabLabel = ALL_TABS.find(t => t.slug === activeTab)?.label || activeTab
+  const userId = user?.id
+  const pushSupported = typeof window !== 'undefined'
+    && window.isSecureContext
+    && 'serviceWorker' in navigator
+    && 'PushManager' in window
+    && 'Notification' in window
+  const preferencesLoaded = !userId || (preferencesState.userId === userId && preferencesState.loaded)
+  const userPreferences = userId && preferencesState.userId === userId
+    ? preferencesState.data
+    : EMPTY_PREFERENCES
 
-  // ── Dark mode ──
+  useEffect(() => {
+    let active = true
+    if (!userId) return () => { active = false }
+    accountRequest('/api/preferences', { expectedUserId: userId })
+      .then(data => {
+        if (!active) return
+        const next = {
+          interests: Array.isArray(data.interests) ? data.interests : [],
+          allow_unverified_push: Boolean(data.allow_unverified_push),
+          onboarding_complete: Boolean(data.onboarding_complete),
+        }
+        setPreferencesState({ userId, data: next, loaded: true })
+        setPreferencesOpen(!next.onboarding_complete)
+      })
+      .catch(error => {
+        if (!active) return
+        setPreferencesState({ userId, data: EMPTY_PREFERENCES, loaded: true })
+        setPreferencesOpen(false)
+        console.warn('Could not load user preferences:', error)
+        addToast(error.message || 'Could not load your preferences.', 'error')
+      })
+    return () => { active = false }
+  }, [userId, addToast])
+
+  // ── Theme sync (system default on first load, persist user toggle) ──
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', darkMode ? 'dark' : 'light')
-    localStorage.setItem('upfeed-theme', darkMode ? 'dark' : 'light')
   }, [darkMode])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = event => {
+      try {
+        const saved = localStorage.getItem('upfeed-theme')
+        if (saved !== 'light' && saved !== 'dark') {
+          setDarkMode(event.matches)
+        }
+      } catch {
+        setDarkMode(event.matches)
+      }
+    }
+    media.addEventListener?.('change', onChange)
+    return () => media.removeEventListener?.('change', onChange)
+  }, [])
+
+  const toggleTheme = () => {
+    setDarkMode(current => {
+      const next = !current
+      try {
+        localStorage.setItem('upfeed-theme', next ? 'dark' : 'light')
+      } catch {
+        // Ignore storage errors
+      }
+      return next
+    })
+  }
 
   // ── Close more dropdown on outside click ──
   useEffect(() => {
@@ -265,7 +470,88 @@ export default function App() {
       : `/api/news/${activeTab}?sort=${sortMode}&limit=20`
   const { articles: displayArticles, loading, loadingMore, hasMore, error: feedError,
     updatedAt, fromCache, refresh, loadMore } = useFeed(feedPath, isSavedView && !searchActive ? session?.access_token : null, !isSavedView || searchActive || Boolean(user))
-  const fetchNews = () => { setFreshAvailable(false); return refresh() }
+  const displayArticlesRef = useRef(displayArticles)
+  useEffect(() => {
+    displayArticlesRef.current = displayArticles
+  }, [displayArticles])
+  useEffect(() => {
+    const controller = new AbortController()
+    const loadFactchecks = async () => {
+      try {
+        const response = await fetch(`${API}/articles?page=1&limit=100`, {
+          signal: controller.signal,
+          headers: session?.access_token
+            ? { Authorization: `Bearer ${session.access_token}` }
+            : {},
+        })
+        const result = await response.json()
+        if (!response.ok || result.status !== 'success') {
+          throw new Error(result.detail || 'Could not load fact-checks.')
+        }
+        const byUrl = {}
+        for (const article of result.data || []) {
+          if (!article.url || !['verified', 'unverified', 'disputed'].includes(article.verdict)) continue
+          byUrl[article.url] = {
+            verdict: article.verdict,
+            confidence: article.confidence,
+            reasons: Array.isArray(article.reasons) ? article.reasons : [],
+            sources: Array.isArray(article.sources) ? article.sources : [],
+          }
+        }
+        if (!controller.signal.aborted) setFactchecksByUrl(byUrl)
+      } catch (error) {
+        if (!controller.signal.aborted) console.warn('Could not load article verdicts:', error)
+      }
+    }
+    loadFactchecks()
+    return () => controller.abort()
+  }, [session?.access_token])
+  const freshAvailable = freshScope === feedPath && !isSavedView && !searchActive
+  const fetchNews = () => { setFreshScope(null); return refresh() }
+  const saveUserPreferences = async next => {
+    const saved = await accountRequest('/api/preferences', {
+      method: 'PUT',
+      expectedUserId: userId,
+      body: JSON.stringify({ ...next, onboarding_complete: true }),
+    })
+    setPreferencesState({ userId, data: saved, loaded: true })
+    setPreferencesOpen(false)
+    addToast('Your preferences are saved.', 'success')
+  }
+  const enablePushNotifications = async () => {
+    const publicKey = import.meta.env.VITE_VAPID_PUBLIC_KEY
+    if (!pushSupported) {
+      addToast('Push notifications are not supported in this browser or context.', 'error')
+      return
+    }
+    if (!publicKey) {
+      addToast('Set VITE_VAPID_PUBLIC_KEY in the frontend environment first.', 'error')
+      return
+    }
+    setPushEnabling(true)
+    try {
+      const permission = await Notification.requestPermission()
+      if (permission !== 'granted') throw new Error('Allow notifications in your browser to continue.')
+      const registration = await navigator.serviceWorker.register('/service-worker.js')
+      const existing = await registration.pushManager.getSubscription()
+      const subscription = existing || await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: decodeVapidPublicKey(publicKey),
+      })
+      const keys = subscription.toJSON().keys
+      if (!keys?.p256dh || !keys.auth) throw new Error('The browser returned an incomplete push subscription.')
+      await accountRequest('/api/push-subscriptions', {
+        method: 'POST',
+        expectedUserId: userId,
+        body: JSON.stringify({ endpoint: subscription.endpoint, keys }),
+      })
+      addToast('Notifications are enabled.', 'success')
+    } catch (error) {
+      addToast(error.message || 'Could not enable notifications.', 'error')
+    } finally {
+      setPushEnabling(false)
+    }
+  }
   const runSearch = q => {
     if (!q.trim()) return
     setCommittedQuery(q.trim())
@@ -285,9 +571,27 @@ export default function App() {
 
   useEffect(() => {
     if (isSavedView || searchActive) return
-    refreshTimer.current = setInterval(() => setFreshAvailable(true), REFRESH_INTERVAL)
+    const checkForNewStories = async () => {
+      if (document.visibilityState === 'hidden' || loading) return
+      const current = displayArticlesRef.current
+      if (!current.length) return
+      try {
+        const res = await fetch(`${API}/api/news/${activeTab}?sort=${sortMode}&limit=10&refresh=true`)
+        const data = await res.json()
+        if (!res.ok || data.status !== 'success' || !Array.isArray(data.data)) return
+        const existingKeys = new Set(current.map(a => a.url || a.id))
+        const hasNew = data.data.some(a => {
+          const key = a.url || a.id
+          return key && !existingKeys.has(key)
+        })
+        if (hasNew) setFreshScope(feedPath)
+      } catch {
+        // Ignore transient polling failures
+      }
+    }
+    refreshTimer.current = setInterval(checkForNewStories, REFRESH_INTERVAL)
     return () => clearInterval(refreshTimer.current)
-  }, [activeTab, sortMode, isSavedView, searchActive])
+  }, [activeTab, sortMode, isSavedView, searchActive, loading, feedPath])
 
   // Library data belongs to a specific account and never survives an account switch.
   useEffect(() => {
@@ -352,9 +656,17 @@ export default function App() {
       const saved = await accountRequest('/api/bookmarks', {
         expectedUserId: user.id,
         method: 'POST',
-        body: JSON.stringify({ title: article.title, url: article.url, image_url: article.image_url || null,
-          ai_summary: article.ai_summary ?? null, description: article.description || null,
-          source: article.source || null, published_at: article.published_at || null, collection_id: collectionId }),
+        body: JSON.stringify({
+          title: article.title,
+          url: article.url,
+          image_url: article.image_url || null,
+          ai_summary: article.ai_summary ?? null,
+          description: article.description || null,
+          source: article.source || null,
+          published_at: article.published_at || null,
+          collection_id: collectionId,
+          verdict: article.factcheck?.verdict ?? article.verdict ?? null,
+        }),
       })
       setLibrary(prev => ({ userId: user.id,
         collections: prev.userId === user.id ? prev.collections : [],
@@ -403,6 +715,9 @@ export default function App() {
   // ── Reader ──
   const handleRead = async article => {
     const url = article.url
+    setReaderArticle(article)
+    setReaderImageFailed(false)
+    setVerdictDetailsOpen(false)
     const fallback = { title: article.title, full_text: article.description || '', image_url: article.image_url, content_status: 'preview', message: 'This publisher could not be loaded here. Open the original article to continue reading.' }
     const requestId = ++readerRequest.current
     setIsReading(true); setReaderData(null); setReaderHindi(null); setReaderTranslating(false); setReaderUrl(url); setIsSpeaking(false); setSpeakLang('en'); stopSpeech()
@@ -410,15 +725,31 @@ export default function App() {
       const res = await fetch(`${API}/api/read`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) })
       const data = await res.json()
       if (requestId !== readerRequest.current) return
-      if (data.status === 'success') { setReaderData({ ...fallback, ...data.data, title: data.data.title || article.title }); setReaderUrl(data.data.url || url) }
-      else setReaderData({ ...fallback, message: data.message || fallback.message })
+      if (data.status === 'success') {
+        const fetched = data.data || {}
+        const resolvedFullText = fetched.content_status === 'full'
+          ? fetched.full_text
+          : ((article.description && article.description.length > (fetched.full_text || '').length)
+              ? article.description
+              : (fetched.full_text || article.description || ''))
+        setReaderData({
+          ...fallback,
+          ...fetched,
+          title: fetched.title || article.title,
+          image_url: fetched.image_url || article.image_url || null,
+          full_text: resolvedFullText,
+        })
+        setReaderUrl(fetched.url || url)
+      } else {
+        setReaderData({ ...fallback, message: data.message || fallback.message })
+      }
     } catch {
       if (requestId !== readerRequest.current) return
       setReaderData(fallback)
     }
   }
 
-  const closeReader = () => { ++readerRequest.current; setIsReading(false); stopSpeech(); setIsSpeaking(false); setReaderHindi(null); }
+  const closeReader = () => { ++readerRequest.current; setIsReading(false); setReaderArticle(null); setVerdictDetailsOpen(false); stopSpeech(); setIsSpeaking(false); setReaderHindi(null); }
 
   const handleTranslateReader = async () => {
     if (readerHindi) {
@@ -467,7 +798,27 @@ export default function App() {
     speak(textToSpeak, lang, () => setIsSpeaking(false))
   }
 
-  const [featured, ...rest] = displayArticles
+  const articlesWithFactchecks = displayArticles.map(article => ({
+    ...article,
+    factcheck: factchecksByUrl[article.url] || (
+      article.verdict
+        ? {
+            verdict: article.verdict,
+            confidence: article.confidence ?? null,
+            reasons: Array.isArray(article.reasons) ? article.reasons : [],
+            sources: Array.isArray(article.sources) ? article.sources : [],
+          }
+        : undefined
+    ),
+  }))
+  const applyVerifiedFilter = verifiedOnly && !isSavedView && !searchActive
+  const filteredArticles = applyVerifiedFilter
+    ? articlesWithFactchecks.filter(article => article.factcheck?.verdict === 'verified')
+    : articlesWithFactchecks
+  const [featured, ...rest] = filteredArticles
+  const readerFactcheck = readerArticle
+    ? factchecksByUrl[readerArticle.url] || readerArticle.factcheck
+    : null
 
   const switchTab = slug => {
     setActiveTab(slug)
@@ -488,6 +839,14 @@ export default function App() {
         ))}
       </div>
 
+      {user && preferencesLoaded && preferencesOpen && (
+        <PreferencesModal
+          preferences={userPreferences}
+          isOnboarding={!userPreferences.onboarding_complete}
+          onSave={saveUserPreferences}
+          onClose={() => setPreferencesOpen(false)}
+        />
+      )}
       {authOpen && <AuthModal configured={configured}
         onClose={() => { setAuthOpen(false); setPendingSave(null) }}
         onSuccess={() => setAuthOpen(false)} />}
@@ -502,7 +861,7 @@ export default function App() {
             </div>
           </div>
           <div className="header-controls">
-            {user ? <div className="account-controls"><span title={user.email}>{user.email}</span><button onClick={signOut}>Sign out</button></div>
+            {user ? <div className="account-controls"><span title={user.email}>{user.email}</span><button disabled={!preferencesLoaded} onClick={() => setPreferencesOpen(true)}>Settings</button><button disabled={!preferencesLoaded || pushEnabling || !pushSupported} title={!pushSupported ? 'Push notifications require a supported browser and secure context.' : undefined} onClick={enablePushNotifications}>{pushEnabling ? 'Enabling…' : 'Enable notifications'}</button><button onClick={signOut}>Sign out</button></div>
               : <button className="account-button" disabled={authLoading} onClick={() => setAuthOpen(true)}>{authLoading ? 'Loading account…' : 'Sign in'}</button>}
             <div className="search-wrap">
               <input aria-label="Search stories" className="search-input" placeholder="Search stories…"
@@ -516,7 +875,7 @@ export default function App() {
               {searchQuery && <button aria-label="Clear search" className="search-clear" onClick={() => { setSearchQuery(''); setSearchActive(false) }}>×</button>}
               <button className="search-icon" aria-label="Submit search" onClick={() => runSearch(searchQuery)}><Search size={18} /></button>
             </div>
-            <button aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"} className="theme-toggle" onClick={() => setDarkMode(d => !d)}>
+            <button aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"} className="theme-toggle" onClick={toggleTheme}>
               {darkMode ? <Sun size={19} /> : <Moon size={19} />}
             </button>
           </div>
@@ -566,6 +925,13 @@ export default function App() {
                     {s === 'latest' ? 'Latest' : s === 'hot' ? 'Popular' : s === 'trending' ? 'Trending' : 'Top'}
                   </button>
                 ))}
+                <button
+                  className={`sort-pill ${verifiedOnly ? 'active' : ''}`}
+                  aria-pressed={verifiedOnly}
+                  onClick={() => setVerifiedOnly(value => !value)}
+                >
+                  Verified only
+                </button>
               </div>
 
             </>
@@ -612,6 +978,17 @@ export default function App() {
         </div>
       </section>
       <div className="feed-section-label"><span>{searchActive ? 'Search results' : isSavedView ? 'Saved stories' : `${activeTabLabel} / ${sortMode === 'latest' ? 'The latest' : sortMode}`}</span><span>{displayArticles.length ? `${displayArticles.length} stories loaded` : 'YOUR NEXT GOOD READ'}</span></div>
+      {freshAvailable && !isSavedView && !searchActive && (
+        <div className="new-stories-wrap">
+          <button
+            type="button"
+            className="new-stories-pill"
+            onClick={() => { fetchNews(); window.scrollTo({ top: 0, behavior: 'smooth' }) }}
+          >
+            ↑ New stories
+          </button>
+        </div>
+      )}
       {feedError && <div className="feed-error" role="alert"><span>{feedError}</span><button onClick={() => displayArticles.length && hasMore ? loadMore() : fetchNews()}>Try again</button><button onClick={() => fetchNews()}>Start fresh</button></div>}
       {/* Body */}
       {isSavedView && !searchActive && !user ? (
@@ -621,9 +998,25 @@ export default function App() {
           <div className="loader-bar" />
           <p className="loader-text">{searchActive ? 'Searching…' : 'Fetching latest stories…'}</p>
         </div>
-      ) : displayArticles.length === 0 ? (
+      ) : filteredArticles.length === 0 ? (
         <div className="empty-state">
-          {searchActive ? <p>No results for "<strong>{searchQuery}</strong>"</p> : <p>{isSavedView ? "Your reading list starts here. Save a story to find it here later." : "No stories found. Try another topic or refresh the feed."}</p>}
+          {applyVerifiedFilter && displayArticles.length
+            ? <>
+                <p>No verified stories in this batch. Load more or turn off Verified only.</p>
+                {hasMore && <button className="load-more-button" onClick={loadMore}>Load more stories</button>}
+              </>
+            : searchActive ? <p>No results for "<strong>{searchQuery}</strong>"</p> : isSavedView ? (
+              <div className="saved-empty">
+                <Bookmark size={32} />
+                <h2>{activeColl !== null ? 'No stories in this collection yet.' : 'No saved stories yet.'}</h2>
+                <p>{activeColl !== null ? 'Save a story to this collection or view all your saved stories.' : 'Your reading list starts here. Save a story to find it here later.'}</p>
+                {activeColl !== null ? (
+                  <button type="button" className="load-more-button" onClick={() => setActiveColl(null)}>View all saved stories</button>
+                ) : (
+                  <button type="button" className="load-more-button" onClick={() => switchTab('technology')}>Explore stories</button>
+                )}
+              </div>
+            ) : <p>No stories found. Try another topic or refresh the feed.</p>}
         </div>
       ) : (
         <main className="feed">
@@ -685,11 +1078,54 @@ export default function App() {
             ) : (
               <div className="modal-body">
                 <div className="modal-header">
-                  <span className="modal-label">Article reader</span>
-                  <a className="reader-original" href={readerUrl} target="_blank" rel="noopener noreferrer">Open original article <ArrowUpRight size={16} /></a>
+                  <div className="modal-top-bar">
+                    <span className="modal-label">Article reader</span>
+                    <a className="reader-original" href={readerUrl} target="_blank" rel="noopener noreferrer">Open original article <ArrowUpRight size={16} /></a>
+                  </div>
                   {readerData.content_status === 'preview' && <p className="reader-notice" role="status">{readerData.message}</p>}
-                  {readerData.image_url && <img className="reader-image" src={readerData.image_url} alt="" referrerPolicy="no-referrer" onError={e => { e.currentTarget.style.display = 'none' }} />}
+                  <div className="reader-image-wrap">
+                    {readerData.image_url && !readerImageFailed ? (
+                      <img className="reader-image" src={readerData.image_url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setReaderImageFailed(true)} />
+                    ) : (
+                      <div className="story-placeholder">
+                        <Newspaper size={48} strokeWidth={1} />
+                        <span>{readerArticle?.source || 'The daily perspective'}</span>
+                        <small>UPFEED / THE READING ROOM</small>
+                      </div>
+                    )}
+                  </div>
                   <h2 className={`modal-title ${readerHindi ? 'card__title--hindi' : ''}`}>{readerHindi ? readerHindi.title : readerData.title}</h2>
+                  {readerFactcheck && (
+                    <div className="reader-verdict">
+                      <VerdictBadge
+                        verdict={readerFactcheck.verdict}
+                        onClick={() => setVerdictDetailsOpen(open => !open)}
+                        expanded={verdictDetailsOpen}
+                      />
+                    </div>
+                  )}
+                  {readerFactcheck && verdictDetailsOpen && (
+                    <section className="verdict-details" aria-label="Why this verdict">
+                      <h3>Why this verdict</h3>
+                      {readerFactcheck.confidence != null && (
+                        <p className="verdict-confidence">
+                          Confidence: {Math.round(readerFactcheck.confidence * 100)}%
+                        </p>
+                      )}
+                      {readerFactcheck.reasons.length > 0
+                        ? <ul>{readerFactcheck.reasons.map((reason, index) => <li key={`${index}-${reason}`}>{reason}</li>)}</ul>
+                        : <p>Evidence details are not available.</p>}
+                      {readerFactcheck.sources.some(isHttpUrl) && (
+                        <ul className="verdict-sources">
+                          {readerFactcheck.sources.filter(isHttpUrl).map(source => (
+                            <li key={source}>
+                              <a href={source} target="_blank" rel="noopener noreferrer">{new URL(source).hostname}</a>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </section>
+                  )}
                   <div className="modal-actions">
                     {/* English TTS */}
                     <button
@@ -718,7 +1154,16 @@ export default function App() {
                     </button>
 
                     <button className="share-btn-modal" onClick={() => shareArticle(readerData.title, readerUrl, addToast)}>↗ Share</button>
-                    <button className="save-btn-modal" onClick={() => requestSave({ title: readerData.title, url: readerUrl, image_url: readerData.image_url, ai_summary: readerData.ai_summary })}>⊙ Save</button>
+                    <button className="save-btn-modal" onClick={() => requestSave({
+                      title: readerData.title,
+                      url: readerUrl,
+                      image_url: readerData.image_url || readerArticle?.image_url || null,
+                      source: readerArticle?.source || null,
+                      description: readerArticle?.description || readerData.full_text || null,
+                      published_at: readerArticle?.published_at || null,
+                      verdict: readerFactcheck?.verdict || readerArticle?.verdict || null,
+                      ai_summary: readerData.ai_summary || null,
+                    })}>⊙ Save</button>
                   </div>
                 </div>
                 {(readerHindi ? readerHindi.ai_summary : readerData.ai_summary) && (
@@ -791,11 +1236,14 @@ function ArticleCard({ article, hero, isSavedView, busyIds, savedUrls, translati
     return (
       <article className="card card--hero" onClick={() => onRead(article)}>
         <div ref={imageRef} className="card__img-wrap card__img-wrap--hero">
-          {!imageFailed ? <img referrerPolicy="no-referrer" src={imageUrl} alt="" loading={hero ? 'eager' : 'lazy'} onError={() => setFailedImage(imageUrl)} /> : <div className="story-placeholder"><Newspaper size={hero ? 68 : 40} strokeWidth={1} /><span>{article.source || 'The daily perspective'}</span><small>UPFEED / THE READING ROOM</small></div>}
+          {!imageFailed ? <img referrerPolicy="no-referrer" src={imageUrl} alt="" loading="lazy" onError={() => setFailedImage(imageUrl)} /> : <div className="story-placeholder"><Newspaper size={hero ? 68 : 40} strokeWidth={1} /><span>{article.source || 'The daily perspective'}</span><small>UPFEED / THE READING ROOM</small></div>}
           <div className="card__img-fade" />
         </div>
         <div className="card__body card__body--hero">
-          <span className="card__label">In focus</span>
+          <div className="card__label-row">
+            <span className="card__label">In focus</span>
+            <VerdictBadge verdict={article.factcheck?.verdict} />
+          </div>
           <h2 className={`card__title card__title--hero ${isTranslated ? 'card__title--hindi' : ''}`}>{displayTitle}</h2>
           {displayDesc && <p className="card__desc">{displayDesc}</p>}
           <div className="story-meta"><span className="card__source">{article.source || 'Saved story'}</span>{published && <time dateTime={published.toISOString()} title={published.toLocaleString()}>{published.toLocaleDateString([], { month: 'short', day: 'numeric' })} · {published.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}</div>
@@ -827,9 +1275,10 @@ function ArticleCard({ article, hero, isSavedView, busyIds, savedUrls, translati
   return (
     <article className="card card--grid" onClick={() => onRead(article)}>
       <div ref={imageRef} className="card__img-wrap">
-        {!imageFailed ? <img referrerPolicy="no-referrer" src={imageUrl} alt="" loading={hero ? 'eager' : 'lazy'} onError={() => setFailedImage(imageUrl)} /> : <div className="story-placeholder"><Newspaper size={hero ? 68 : 40} strokeWidth={1} /><span>{article.source || 'The daily perspective'}</span><small>UPFEED / THE READING ROOM</small></div>}
+        {!imageFailed ? <img referrerPolicy="no-referrer" src={imageUrl} alt="" loading="lazy" onError={() => setFailedImage(imageUrl)} /> : <div className="story-placeholder"><Newspaper size={hero ? 68 : 40} strokeWidth={1} /><span>{article.source || 'The daily perspective'}</span><small>UPFEED / THE READING ROOM</small></div>}
       </div>
       <div className="card__body">
+        <VerdictBadge verdict={article.factcheck?.verdict} />
         <h3 className={`card__title ${isTranslated ? 'card__title--hindi' : ''}`}><button className="title-button" onClick={e => { e.stopPropagation(); onRead(article) }}>{displayTitle}</button></h3>
         {displayDesc && <p className="card__desc card__desc--grid">{displayDesc}</p>}
         <div className="story-meta"><span className="card__source">{article.source || 'Saved story'}</span>{published && <time dateTime={published.toISOString()} title={published.toLocaleString()}>{published.toLocaleDateString([], { month: 'short', day: 'numeric' })} · {published.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}</div>
@@ -844,7 +1293,15 @@ function ArticleCard({ article, hero, isSavedView, busyIds, savedUrls, translati
             {isTranslating ? '…' : isTranslated ? 'A' : 'अ'}
           </button>
           {isSavedView ? (
-            <button className="icon-btn icon-btn--remove" onClick={e => { e.stopPropagation(); onRemove(article.id) }} disabled={isBusy}>{isBusy ? '…' : '✕'}</button>
+            <button
+              className="icon-btn icon-btn--remove icon-btn--remove-grid"
+              aria-label="Remove saved story"
+              title="Remove from saved"
+              onClick={e => { e.stopPropagation(); onRemove(article.id) }}
+              disabled={isBusy}
+            >
+              {isBusy ? '…' : '✕ Remove'}
+            </button>
           ) : (
             <>
               <button className="icon-btn" onClick={e => { e.stopPropagation(); onSave(article) }} disabled={isBusy} title={isBookmarked ? "Saved — change collection" : "Save story"} aria-label={isBookmarked ? "Saved — change collection" : "Save story"} aria-pressed={isBookmarked}>{isBusy ? '…' : isBookmarked ? '✓' : '⊙'}</button>
@@ -854,5 +1311,36 @@ function ArticleCard({ article, hero, isSavedView, busyIds, savedUrls, translati
         </div>
       </div>
     </article>
+  )
+}
+
+function isHttpUrl(value) {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function VerdictBadge({ verdict, onClick, expanded = false }) {
+  const labels = {
+    verified: 'Verified',
+    unverified: 'Unverified',
+    disputed: 'Disputed',
+  }
+  const label = labels[verdict]
+  if (!label) return null
+  const className = `verdict-badge verdict-badge--${verdict}`
+  if (!onClick) return <span className={className}>{label}</span>
+  return (
+    <button
+      type="button"
+      className={`${className} verdict-badge--interactive`}
+      aria-expanded={expanded}
+      onClick={onClick}
+    >
+      {label}<span aria-hidden="true">{expanded ? '−' : '+'}</span>
+    </button>
   )
 }

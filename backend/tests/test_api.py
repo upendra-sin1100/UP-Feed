@@ -1,6 +1,8 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
+from types import SimpleNamespace
+from app import main
 from app.main import app
 from app.feed import _editions
 
@@ -35,6 +37,121 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/search?q=%20').status_code, 422)
         with patch('app.main._fetch_fresh', return_value=[]):
             self.assertEqual(self.client.get('/api/news/technology').status_code, 503)
+
+    def test_main_feed_includes_ingested_articles_without_classifier_summary(self):
+        article = {
+            'id': 'article-hash',
+            'title': 'A pipeline headline',
+            'url': 'https://example.org/pipeline-story',
+            'image_url': None,
+            'source': 'Example News',
+            'description': 'Publisher preview text.',
+            'published_at': '2026-12-16T10:00:00+00:00',
+            'category': 'technology',
+        }
+        with patch('app.main._fetch_ingested_articles', return_value=[article]), \
+                patch('app.main._fetch_newsapi', return_value=[]), \
+                patch('app.main._fetch_gnews', return_value=[]), \
+                patch('app.main._fetch_reddit', return_value=([], None)), \
+                patch('app.main.fetch_rss', return_value=[]):
+            response = self.client.get('/api/news/technology?sort=latest')
+
+        self.assertEqual(response.status_code, 200)
+        story = response.json()['data'][0]
+        self.assertEqual(story['url'], article['url'])
+        self.assertEqual(story['description'], 'Publisher preview text.')
+        self.assertNotIn('summary', story)
+        self.assertNotIn('summary_2_lines', story)
+
+    def test_ingested_feed_adapter_uses_description_not_classifier_summary(self):
+        row = {
+            'id': 'article-hash',
+            'title': 'A pipeline headline',
+            'url': 'https://example.org/pipeline-story',
+            'image_url': 'https://example.org/cover.jpg',
+            'source': 'Example News',
+            'published_at': '2026-12-16T10:00:00+00:00',
+            'text': 'Publisher preview text.',
+            'summary_2_lines': 'Classifier summary line one.\nline two.',
+        }
+        query = Mock()
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.order.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value = SimpleNamespace(data=[row])
+        client = Mock()
+        client.table.return_value = query
+        with patch('app.ingest._database_client', return_value=client):
+            stories = main._fetch_ingested_articles('technology')
+
+        self.assertEqual(stories[0]['description'], 'Publisher preview text.')
+        self.assertEqual(stories[0]['image_url'], 'https://example.org/cover.jpg')
+        self.assertNotIn('summary', stories[0])
+        self.assertNotIn('summary_2_lines', stories[0])
+        query.select.assert_called_once_with('id,title,url,image_url,source,published_at,text,cluster_id')
+
+    def test_main_feed_puts_classified_pipeline_articles_first_and_dedupes_hash_and_cluster(self):
+        pipeline_rows = [
+            {
+                'id': 'hash-1',
+                'title': 'Pipeline story A',
+                'url': 'https://example.org/story-a',
+                'source': 'Source 1',
+                'published_at': '2026-12-16T08:00:00+00:00',
+                'text': 'Desc A',
+                'cluster_id': 'cluster-1',
+            },
+            {
+                'id': 'hash-2',
+                'title': 'Pipeline story A duplicate cluster',
+                'url': 'https://example.org/story-a-other-source',
+                'source': 'Source 2',
+                'published_at': '2026-12-16T07:00:00+00:00',
+                'text': 'Desc A2',
+                'cluster_id': 'cluster-1',
+            },
+        ]
+        rss_articles = [
+            {
+                'id': 'https://example.org/story-a',
+                'title': 'Different headline same url',
+                'url': 'https://example.org/story-a',
+                'source': 'RSS',
+                'description': 'RSS desc',
+                'published_at': '2026-12-16T12:00:00+00:00',
+            },
+            {
+                'id': 'https://example.org/story-b',
+                'title': 'Newer RSS story',
+                'url': 'https://example.org/story-b',
+                'source': 'RSS',
+                'description': 'RSS B',
+                'published_at': '2026-12-16T11:00:00+00:00',
+            },
+        ]
+        query = Mock()
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.order.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value = SimpleNamespace(data=pipeline_rows)
+        client = Mock()
+        client.table.return_value = query
+
+        with patch('app.ingest._database_client', return_value=client), \
+                patch('app.main._fetch_newsapi', return_value=[]), \
+                patch('app.main._fetch_gnews', return_value=[]), \
+                patch('app.main._fetch_reddit', return_value=([], None)), \
+                patch('app.main.fetch_rss', return_value=rss_articles):
+            response = self.client.get('/api/news/technology?sort=latest')
+
+        self.assertEqual(response.status_code, 200)
+        urls = [item['url'] for item in response.json()['data']]
+        self.assertEqual(urls, [
+            'https://example.org/story-a',
+            'https://example.org/story-b',
+        ])
 
 
 if __name__ == '__main__':

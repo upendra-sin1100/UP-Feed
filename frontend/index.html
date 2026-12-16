@@ -21,6 +21,17 @@
     <meta name="twitter:title" content="UpFeed — A world worth reading." />
     <meta name="twitter:description" content="Explore topic-based news, read articles, and save your favourite stories. A little perspective, every day." />
     <meta name="twitter:image" content="https://up-feed.vercel.app/upfeed-social.png" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('upfeed-theme');
+          var theme = (saved === 'light' || saved === 'dark')
+            ? saved
+            : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+          document.documentElement.setAttribute('data-theme', theme);
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

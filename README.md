@@ -121,11 +121,108 @@ provider's environment settings. Never commit them to Git.
 | Variable | Description | Example |
 |----------|-------------|----------|
 | `NEWS_API_KEY` | NewsAPI key for article search (optional) | `abc123...` |
-| `VITE_SUPABASE_URL` | Supabase project URL | `https://proj.supabase.co` |
-| `VITE_SUPABASE_PUBLISHABLE_KEY` | Supabase anon key (fallback) | `sb_publishable_...` |
+| `GROQ_API_KEY` | Groq API key for primary LLM calls | `your_groq_api_key` |
+| `GROQ_FAST_MODEL` | Groq fast-tier model | `openai/gpt-oss-20b` |
+| `GROQ_SMART_MODEL` | Groq smart-tier model | `openai/gpt-oss-120b` |
+| `GEMINI_API_KEY` | Gemini API key for fallback LLM calls | `your_gemini_api_key` |
+| `OPENROUTER_API_KEY` | OpenRouter API key for final LLM fallback | `your_openrouter_api_key` |
 | `SUPABASE_URL` | Supabase project URL (primary) | `https://proj.supabase.co` |
-| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role (if available) | `YOUR_SERVER_ONLY_KEY` |
+| `SUPABASE_SERVICE_ROLE_KEY` | Backend-only Supabase service role key | `YOUR_SERVER_ONLY_KEY` |
+| `SUPABASE_PUBLISHABLE_KEY` | Public key used to verify user sessions | `sb_publishable_...` |
 | `DATABASE_URL` | PostgreSQL connection string (optional) | `postgresql://...` |
+| `GOOGLE_FACTCHECK_API_KEY` | Google Fact Check Tools API key | `your_google_key` |
+| `TAVILY_API_KEY` | Optional Tavily web-search key | `your_tavily_key` |
+| `CRON_SECRET` | Secret required by `POST /run` | `use-a-long-random-secret` |
+| `CRON_TIME_BUDGET_SECONDS` | Maximum `/run` duration | `120` |
+| `CRON_INGEST_LIMIT` | Max articles to ingest per run | `25` |
+| `CRON_CLASSIFY_LIMIT` | Max articles to classify per run | `10` |
+| `CRON_FACTCHECK_LIMIT` | Max clusters to fact-check per run | `2` |
+| `VAPID_PUBLIC_KEY` | Web Push application public key | `your_vapid_public_key` |
+| `VAPID_PRIVATE_KEY` | Server-only Web Push private key (PEM) | `your_vapid_private_key` |
+| `VAPID_SUBJECT` | Contact URI used for Web Push | `mailto:admin@example.com` |
+
+The Groq model settings default to GPT-OSS 20B (`fast`) and GPT-OSS 120B
+(`smart`). Groq requests allow 4096 completion tokens for reasoning plus the
+answer; the fast tier uses `reasoning_effort=low`. JSON requests retain
+`response_format: {"type": "json_object"}`.
+
+To test each LLM provider independently, set all three provider keys and run
+`python smoke_test_llm.py` from the `backend/` directory.
+
+Copy `backend/.env.example` to `backend/.env` and add real values there. Keep
+the service-role and VAPID private keys on the backend only; never use a `VITE_`
+prefix for them.
+
+### Supabase migrations
+
+Apply the numbered SQL files in `backend/migrations/` in order in the Supabase
+SQL editor:
+
+1. `001_user_saved_stories.sql` and `002_saved_story_updates.sql` — saved-story
+   accounts and collections.
+2. `003_ingested_articles.sql` — article storage and clustering.
+3. `004_article_classification.sql` — article categories and summaries.
+4. `005_factcheck_cache.sql` — cached fact-check verdicts.
+5. `006_user_interests.sql` — per-user interests, RLS, and feed ranking.
+6. `007_notification_copy.sql` — validated push title/body columns.
+7. `008_web_push.sql` — RLS-protected subscriptions and atomic daily limits.
+
+### News ingestion
+
+Apply `backend/migrations/003_ingested_articles.sql` in the Supabase SQL editor,
+set the backend-only `SUPABASE_SERVICE_ROLE_KEY` in `backend/.env`, install
+`backend/requirements.txt`, then run `python -m app.ingest` from `backend/`.
+The ingester fetches the configured NewsAPI and GNews feeds when their keys are
+set, plus the existing BBC and Guardian RSS feeds. It uses the
+`all-MiniLM-L6-v2` sentence-transformers model to cluster similar headlines.
+The stored `text` field is limited to the description/snippet supplied by those
+feeds; it does not scrape full publisher articles. The service-role key must
+never be exposed in a `VITE_` variable.
+
+After ingestion, ensure migrations 004–008 have been applied in numbered
+order. Migration 007 adds the notification-copy columns used by the
+classifier. Run `python -m app.classify` from `backend/` to classify
+unclassified rows. Classification runs one JSON-mode `fast` LLM call per
+article, waits between calls, retries invalid output once, and leaves failed
+rows unclassified so a later run can retry them. It validates notification
+titles (maximum 60 characters) and bodies (maximum 100 characters), generated
+only from the publisher headline and description.
+
+For fact-checking, apply `backend/migrations/005_factcheck_cache.sql`, set
+`GOOGLE_FACTCHECK_API_KEY` in `backend/.env`, and optionally set
+`TAVILY_API_KEY` to prefer Tavily over DuckDuckGo. Maintain trusted domains,
+independent-source groups, and the untrusted list in
+`backend/app/domain_reliability.json`. `check_claim` only processes articles
+with a `cluster_id` and `sort` (or `feed_sort`) set to `top` or `trending`, and
+caches validated results by article hash.
+
+For cron automation, set a long random `CRON_SECRET` in `backend/.env` and
+deploy with migrations 003–008 applied (and 001–002 for saved-story accounts).
+`POST /run` requires the
+`X-Cron-Token` header, runs ingest → classify → fact-check, and returns per-stage
+counts, then sends eligible push notifications for articles newly classified
+in that run. It never pushes disputed articles; unverified articles require
+the user's opt-in. The database atomically caps deliveries at three articles
+per user per UTC day. Defaults are a 120-second time budget and limits of 25 ingested, 10
+classified, and 2 fact-checked articles; override with `CRON_TIME_BUDGET_SECONDS`,
+`CRON_INGEST_LIMIT`, `CRON_CLASSIFY_LIMIT`, and `CRON_FACTCHECK_LIMIT`.
+Fact-check candidates are recent (last 24 hours), classified clusters; clusters
+with multiple articles are ranked as top, and single-article clusters as
+trending. `GET /articles?page=1&limit=20` returns classified articles with their
+summary, tags, and verdict.
+
+Point an existing scheduler at your deployed backend with a POST request and
+the secret header, for example:
+
+```sh
+curl --fail-with-body --request POST "$UPFEED_API_URL/run" \
+  --header "X-Cron-Token: $CRON_SECRET"
+```
+
+In the cron provider, set `UPFEED_API_URL` to the backend base URL and
+`CRON_SECRET` to the same value configured on the backend. Replace the three
+manual Python pipeline commands with this single request; install dependencies
+at deploy/build time, not on each cron run.
 
 ### Frontend (`frontend/.env`)
 
@@ -134,6 +231,19 @@ provider's environment settings. Never commit them to Git.
 | `VITE_API_URL` | Backend API endpoint | `http://127.0.0.1:8000` |
 | `VITE_SUPABASE_URL` | Supabase project URL | `https://proj.supabase.co` |
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | Supabase anon key | `sb_publishable_...` |
+| `VITE_VAPID_PUBLIC_KEY` | Same public VAPID key as the backend setting | `your_vapid_public_key` |
+
+Use the same VAPID public key in `VAPID_PUBLIC_KEY` and
+`VITE_VAPID_PUBLIC_KEY`. The browser's **Enable notifications** button requests
+permission, registers `frontend/public/service-worker.js`, and saves the
+subscription to the signed-in user's row. Notification clicks open the
+publisher article.
+
+### Local tests
+
+From `backend/`, run `python -m unittest discover -s tests`. From `frontend/`,
+run `npm run lint` and `npm run build`. To check provider credentials, run
+`python smoke_test_llm.py` from `backend/`.
 
 ## API Endpoints
 
@@ -153,6 +263,10 @@ provider's environment settings. Never commit them to Git.
 - `GET /api/collections` – Get all collections
 - `POST /api/collections` – Create collection
 - `DELETE /api/collections/{id}` – Delete collection
+
+### Preferences and notifications
+- `GET /api/preferences` / `PUT /api/preferences` – Read or update the signed-in user's interests
+- `POST /api/push-subscriptions` / `DELETE /api/push-subscriptions` – Manage the signed-in user's browser subscription
 
 ## Development
 

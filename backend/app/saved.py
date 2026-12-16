@@ -2,6 +2,7 @@
 import os
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -74,6 +75,7 @@ class BookmarkRequest(BaseModel):
     source: str | None = Field(default=None, max_length=300)
     published_at: datetime | None = None
     collection_id: int | None = Field(default=None, gt=0)
+    verdict: Literal['verified', 'unverified', 'disputed'] | None = None
 
 
 class CollectionRequest(BaseModel):

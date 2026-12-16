@@ -1,0 +1,75 @@
+name: Hourly UpFeed Pipeline
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+jobs:
+  run-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Wake server via GET /health
+        env:
+          UPFEED_API_URL: ${{ secrets.UPFEED_API_URL }}
+        run: |
+          if [ -z "$UPFEED_API_URL" ]; then
+            echo "ERROR: UPFEED_API_URL secret is not set."
+            exit 1
+          fi
+          BASE_URL="${UPFEED_API_URL%/}"
+          ok=0
+          for attempt in $(seq 1 12); do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 20 "$BASE_URL/health" || echo "000")
+            echo "Health check attempt $attempt/12 -> HTTP $code"
+            if [ "$code" = "200" ]; then
+              ok=1
+              break
+            fi
+            sleep 10
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "ERROR: Server did not become healthy in time."
+            exit 1
+          fi
+
+      - name: Trigger POST /run
+        env:
+          UPFEED_API_URL: ${{ secrets.UPFEED_API_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "ERROR: CRON_SECRET secret is not set."
+            exit 1
+          fi
+          BASE_URL="${UPFEED_API_URL%/}"
+          response_file=$(mktemp)
+          status="000"
+          for attempt in 1 2; do
+            status=$(curl -sS -o "$response_file" -w "%{http_code}" \
+              --max-time 150 \
+              -X POST \
+              -H "X-Cron-Token: $CRON_SECRET" \
+              "$BASE_URL/run" || echo "000")
+            echo "POST /run attempt $attempt/2 -> HTTP $status"
+            if [ "$status" -ge 200 ] && [ "$status" -lt 300 ]; then
+              break
+            fi
+            if [ "$attempt" -eq 1 ]; then
+              if [ "$status" = "000" ] || [ "$status" = "408" ] || [ "$status" = "429" ] || [ "$status" -ge 500 ]; then
+                echo "Transient failure on attempt 1; retrying once..."
+                sleep 5
+                continue
+              fi
+            fi
+            break
+          done
+          echo "Response body:"
+          cat "$response_file"
+          echo ""
+          rm -f "$response_file"
+          if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
+            echo "ERROR: POST /run failed with HTTP $status"
+            exit 1
+          fi

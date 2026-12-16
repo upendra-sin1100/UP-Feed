@@ -65,6 +65,41 @@ class EditionTests(unittest.TestCase):
         self.assertEqual(result['data'], [])
         self.assertFalse(result['has_more'])
 
+    def test_dedupes_by_url_hash_and_cluster_with_pipeline_first(self):
+        articles = [
+            {
+                'id': feed.url_hash('https://example.org/1'),
+                'url': 'https://example.org/1',
+                'title': 'Pipeline story',
+                'published_at': '2026-12-16T08:00:00+00:00',
+                'cluster_id': 'c1',
+                '_pipeline': True,
+            },
+            {
+                'url': 'https://example.org/1-dup-cluster',
+                'title': 'Same cluster different headline',
+                'published_at': '2026-12-16T09:00:00+00:00',
+                'cluster_id': 'c1',
+                '_pipeline': True,
+            },
+            {
+                'url': ' https://example.org/1 ',
+                'title': 'Same url with spaces',
+                'published_at': '2026-12-16T10:00:00+00:00',
+            },
+            {
+                'url': 'https://example.org/2',
+                'title': 'Newer non-pipeline story',
+                'published_at': '2026-12-16T11:00:00+00:00',
+            },
+        ]
+        result = feed.edition('tech', lambda: articles, latest=True)
+        self.assertEqual([a['url'] for a in result['data']], [
+            'https://example.org/1',
+            'https://example.org/2',
+        ])
+        self.assertNotIn('_pipeline', result['data'][0])
+
 
 
 if __name__ == '__main__':

@@ -1,9 +1,10 @@
 from fastapi import FastAPI, Query, HTTPException
-from .feed import edition, fetch_rss
+from .feed import edition, fetch_rss, url_hash
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from .reader import read_article
 import os
+import logging
 from typing import Optional
 import requests
 from datetime import datetime, timezone
@@ -11,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env'))
+logger = logging.getLogger(__name__)
 
 
 # ── ENV ──────────────────────────────────────────────────────────────────────
@@ -83,6 +85,11 @@ app.add_middleware(
 @app.get("/")
 def read_root():
     return {"message": "UpFeed API is running!"}
+
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
 
 # ── NEWS FETCHERS ─────────────────────────────────────────────────────────────
 
@@ -258,7 +265,7 @@ def _fetch_reddit(category: str, sort: str = "hot", limit: int = PAGE_SIZE, afte
                 "url": article_url,
                 "image_url": image_url,
                 "source": f"r/{subreddit}",
-                "description": s.get("selftext", "")[:200],
+                "description": s.get("selftext", "")[:1000],
                 "published_at": datetime.fromtimestamp(s.get("created_utc", 0), tz=timezone.utc).isoformat(),
                 "score": s.get("score", 0),
             })
@@ -268,20 +275,73 @@ def _fetch_reddit(category: str, sort: str = "hot", limit: int = PAGE_SIZE, afte
         return [], None
 
 
+def _fetch_ingested_articles(category: str) -> list[dict]:
+    """Include classified articles stored by the ingestion pipeline in the feed."""
+    from .ingest import TABLE_NAME, _database_client
+
+    try:
+        client = _database_client()
+        rows = (
+            client
+            .table(TABLE_NAME)
+            .select("id,title,url,image_url,source,published_at,text,cluster_id")
+            .eq("category", category)
+            .order("published_at", desc=True)
+            .limit(100)
+            .execute()
+            .data
+        )
+    except Exception:
+        logger.exception("Could not load ingested articles for category %s", category)
+        return []
+    seen_clusters = set()
+    articles = []
+    for row in rows:
+        cluster_id = row.get("cluster_id")
+        cluster_key = str(cluster_id).strip() if cluster_id else None
+        if cluster_key:
+            if cluster_key in seen_clusters:
+                continue
+            seen_clusters.add(cluster_key)
+        articles.append({
+            "id": row["id"],
+            "title": row["title"],
+            "url": row["url"],
+            "image_url": row.get("image_url"),
+            "source": row["source"],
+            "description": str(row.get("text") or ""),
+            "published_at": row.get("published_at"),
+            "category": category,
+            "cluster_id": cluster_key,
+            "_pipeline": True,
+        })
+    return articles
+
+
 def _fetch_fresh(category: str, sort: str = "hot", page: int = 1) -> list:
-    """Fetch from all sources, merge, deduplicate."""
-    seen_urls = set()
+    """Fetch from all sources, placing classified pipeline articles first, deduplicated by URL hash and cluster."""
+    seen_hashes = set()
+    seen_clusters = set()
     merged = []
 
     def add(articles):
         for a in articles:
-            key = a.get("url") or a.get("id")
-            if key and key not in seen_urls:
-                seen_urls.add(key)
-                merged.append(a)
+            url = a.get("url")
+            key = url_hash(url) if isinstance(url, str) and url.strip() else a.get("id")
+            cluster_id = a.get("cluster_id")
+            cluster_key = str(cluster_id).strip() if cluster_id else None
+            if not key or key in seen_hashes:
+                continue
+            if cluster_key and cluster_key in seen_clusters:
+                continue
+            seen_hashes.add(key)
+            if cluster_key:
+                seen_clusters.add(cluster_key)
+            merged.append(a)
 
-    with ThreadPoolExecutor(max_workers=4) as executor:
+    with ThreadPoolExecutor(max_workers=5) as executor:
         futures = [
+            executor.submit(_fetch_ingested_articles, category),
             executor.submit(_fetch_newsapi, category, page, 100),
             executor.submit(_fetch_gnews, category, page),
             executor.submit(_fetch_reddit, category, sort, 100, None),
@@ -446,3 +506,12 @@ def article_preview(url: str = Query(..., max_length=4096)):
 
 from .saved import router as saved_router
 app.include_router(saved_router)
+
+from .automation import router as automation_router
+app.include_router(automation_router)
+
+from .preferences import router as preferences_router
+app.include_router(preferences_router)
+
+from .push import router as push_router
+app.include_router(push_router)

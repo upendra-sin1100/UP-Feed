@@ -4,6 +4,7 @@
 # Never push your Supabase, PostgreSQL, or API keys to GitHub
 .env
 .env.*
+!backend/.env.example
 .env.local
 .env.development.local
 .env.test.local

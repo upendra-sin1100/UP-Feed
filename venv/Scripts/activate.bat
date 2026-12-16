@@ -8,7 +8,7 @@ if defined _OLD_CODEPAGE (
     "%SystemRoot%\System32\chcp.com" 65001 > nul
 )
 
-set "VIRTUAL_ENV=D:\news-aggregator\venv"
+set "VIRTUAL_ENV=D:\UP-Feed\venv"
 
 if not defined PROMPT set PROMPT=$P$G
 

@@ -72,7 +72,7 @@ def _fetch(url, bucket):
     return parse_feed(response.content, url)
 
 
-def fetch_publisher_feeds(query, search=False):
+def fetch_publisher_feeds(query, search=False, skip_urls=None, on_result=None):
     topic = query.replace(' ', '-')
     topics = list(TOPICS) if search else [topic if topic in TOPICS else 'world']
     urls = set()
@@ -81,15 +81,22 @@ def fetch_publisher_feeds(query, search=False):
         if bbc:
             urls.add(f'https://feeds.bbci.co.uk/news/{bbc}/rss.xml')
         urls.add(f'https://www.theguardian.com/{guardian}/rss')
+    skipped = set(skip_urls) if skip_urls else set()
+    active_urls = [url for url in sorted(urls) if url not in skipped]
 
     def fetch(url):
         try:
-            return _fetch(url, int(time() // 300))
-        except (requests.RequestException, ElementTree.ParseError):
+            items = _fetch(url, int(time() // 300))
+            if on_result is not None:
+                on_result(url, len(items), None)
+            return items
+        except (requests.RequestException, ElementTree.ParseError) as error:
+            if on_result is not None:
+                on_result(url, 0, type(error).__name__)
             return []
 
     with ThreadPoolExecutor(max_workers=8) as executor:
-        articles = [a for group in executor.map(fetch, sorted(urls)) for a in group]
+        articles = [a for group in executor.map(fetch, active_urls) for a in group]
     if search:
         terms = query.casefold().split()
         articles = [a for a in articles if all(term in (a['title'] + ' ' + a['description']).casefold() for term in terms)]

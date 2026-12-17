@@ -5,10 +5,15 @@ import './edition.css'
 import useFeed from './lib/useFeed'
 import useAuth, { accountRequest, authenticatedFetch } from './lib/useAuth'
 import getSupabaseClient from './lib/supabase'
+import { API_BASE_URL as API } from './lib/api'
+import { Capacitor } from '@capacitor/core'
+import { PushNotifications } from '@capacitor/push-notifications'
+import { App as CapacitorApp } from '@capacitor/app'
+import { Browser } from '@capacitor/browser'
+import { StatusBar, Style } from '@capacitor/status-bar'
 import AuthModal from './AuthModal'
 import { Search, Sun, Moon, RefreshCw, ArrowUpRight, Bookmark, Newspaper } from 'lucide-react'
 
-const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 const REFRESH_INTERVAL = 3 * 60 * 1000 // Poll for fresh stories every 3 minutes
 
 // ── Primary tabs (always visible) ────────────────────────────────────────────
@@ -360,6 +365,7 @@ export default function App() {
   const [pushEnabling, setPushEnabling] = useState(false)
   const [pushStatus, setPushStatus] = useState('Off')
   const [pushMessage, setPushMessage] = useState('')
+  const nativeDeviceToken = useRef(null)
   const [preferencesState, setPreferencesState] = useState({ userId: null, data: EMPTY_PREFERENCES, loaded: false })
   const [pendingSave, setPendingSave] = useState(null)
   const [library, setLibrary] = useState({ userId: null, collections: [], bookmarks: [] })
@@ -415,7 +421,10 @@ export default function App() {
   const readerRequest = useRef(0)
 
   useEffect(() => {
-    const onExpired = () => addToast('Your session expired. Please sign in again.', 'error', 6000)
+    const onExpired = () => {
+      setAuthOpen(true)
+      addToast('Your session expired. Please sign in again.', 'error', 6000)
+    }
     window.addEventListener('upfeed-session-expired', onExpired)
     return () => window.removeEventListener('upfeed-session-expired', onExpired)
   }, [addToast])
@@ -424,10 +433,10 @@ export default function App() {
   const activeTabLabel = ALL_TABS.find(t => t.slug === activeTab)?.label || activeTab
   const userId = user?.id
   const pushSupported = typeof window !== 'undefined'
-    && window.isSecureContext
-    && typeof Notification !== 'undefined'
-    && typeof PushManager !== 'undefined'
-    && 'serviceWorker' in navigator
+    && (Capacitor.isNativePlatform() || (window.isSecureContext
+      && typeof Notification !== 'undefined'
+      && typeof PushManager !== 'undefined'
+      && 'serviceWorker' in navigator))
   const preferencesLoaded = !userId || (preferencesState.userId === userId && preferencesState.loaded)
   const userPreferences = userId && preferencesState.userId === userId
     ? preferencesState.data
@@ -461,6 +470,7 @@ export default function App() {
     let active = true
     const readStatus = async () => {
       if (!userId) { setPushStatus('Off'); return }
+      if (Capacitor.isNativePlatform()) return
       if (typeof Notification === 'undefined' || !('serviceWorker' in navigator) || typeof PushManager === 'undefined') {
         setPushStatus('Off')
         return
@@ -477,6 +487,26 @@ export default function App() {
     readStatus()
     return () => { active = false }
   }, [userId])
+
+  useEffect(() => {
+    let active = true
+    if (!userId || !Capacitor.isNativePlatform()) return () => { active = false }
+    PushNotifications.checkPermissions()
+      .then(permission => {
+        if (!active) return
+        if (permission.receive === 'denied') { setPushStatus('Blocked'); return }
+        return accountRequest('/api/fcm-devices', { expectedUserId: userId })
+          .then(data => { if (active) setPushStatus(data.enabled ? 'On' : 'Off') })
+      })
+      .catch(() => { if (active) setPushStatus('Off') })
+    return () => { active = false }
+  }, [userId])
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    StatusBar.setStyle({ style: darkMode ? Style.Light : Style.Dark }).catch(() => {})
+    StatusBar.setBackgroundColor({ color: darkMode ? '#141412' : '#f7f5ef' }).catch(() => {})
+  }, [darkMode])
 
   // ── Theme sync (system default on first load, persist user toggle) ──
   useEffect(() => {
@@ -541,7 +571,7 @@ export default function App() {
     : isSavedView ? `/api/bookmarks${activeColl !== null ? `?collection_id=${activeColl}` : ''}`
       : `/api/news/${activeTab}?sort=${sortMode}&limit=20`
   const { articles: displayArticles, loading, loadingMore, hasMore, error: feedError,
-    updatedAt, fromCache, refresh, loadMore } = useFeed(feedPath, isSavedView && !searchActive ? session?.access_token : null, !isSavedView || searchActive || Boolean(user))
+    updatedAt, fromCache, refresh, loadMore } = useFeed(feedPath, isSavedView && !searchActive ? session?.access_token : null, !isSavedView || searchActive || Boolean(user), userId)
   const displayArticlesRef = useRef(displayArticles)
   useEffect(() => {
     displayArticlesRef.current = displayArticles
@@ -553,7 +583,7 @@ export default function App() {
         const response = session?.access_token
           ? await authenticatedFetch('/articles?page=1&limit=100', {
           signal: controller.signal,
-          })
+          }, userId)
           : await fetch(`${API}/articles?page=1&limit=100`, { signal: controller.signal })
         const result = await response.json()
         if (!response.ok || result.status !== 'success') {
@@ -576,7 +606,7 @@ export default function App() {
     }
     loadFactchecks()
     return () => controller.abort()
-  }, [session?.access_token])
+  }, [session?.access_token, userId])
   const freshAvailable = freshScope === feedPath && !isSavedView && !searchActive
   const fetchNews = () => { setFreshScope(null); return refresh() }
   const saveUserPreferences = async next => {
@@ -592,6 +622,61 @@ export default function App() {
     }
   }
   const enablePushNotifications = async () => {
+    if (Capacitor.isNativePlatform()) {
+      setPushMessage('')
+      setPushEnabling(true)
+      let registrationListener
+      let errorListener
+      let timeoutId
+      try {
+        let permission = await PushNotifications.checkPermissions()
+        if (permission.receive !== 'granted') permission = await PushNotifications.requestPermissions()
+        if (permission.receive !== 'granted') {
+          setPushStatus(permission.receive === 'denied' ? 'Blocked' : 'Off')
+          setPushMessage(permission.receive === 'denied'
+            ? 'Notifications are blocked. Allow them in Android Settings → Apps → UpFeed → Notifications.'
+            : 'Notification permission was not granted. You can try again anytime.')
+          return false
+        }
+        const registered = new Promise(resolve => {
+          registrationListener = PushNotifications.addListener('registration', async token => {
+            try {
+              await accountRequest('/api/fcm-devices', {
+                method: 'POST', expectedUserId: userId,
+                body: JSON.stringify({ token: token.value, platform: 'android' }),
+              })
+              nativeDeviceToken.current = token.value
+              setPushStatus('On')
+              setPushMessage('Notifications are enabled on this device.')
+              resolve(true)
+            } catch (error) {
+              setPushMessage(error.message || 'Could not save this device registration.')
+              resolve(false)
+            }
+          })
+          errorListener = PushNotifications.addListener('registrationError', error => {
+            setPushMessage(error?.error || 'Android could not register this device for notifications.')
+            resolve(false)
+          })
+        })
+        await PushNotifications.register()
+        const timeout = new Promise(resolve => {
+          timeoutId = window.setTimeout(() => {
+            setPushMessage('Android did not return a device token. Check Firebase setup and try again.')
+            resolve(false)
+          }, 15000)
+        })
+        return await Promise.race([registered, timeout])
+      } catch (error) {
+        setPushMessage(error.message || 'Could not enable Android notifications.')
+        return false
+      } finally {
+        clearTimeout(timeoutId)
+        registrationListener?.then(listener => listener.remove())
+        errorListener?.then(listener => listener.remove())
+        setPushEnabling(false)
+      }
+    }
     const publicKey = import.meta.env.VITE_VAPID_PUBLIC_KEY
     if (!pushSupported) {
       setPushMessage(pushUnsupportedMessage())
@@ -644,6 +729,13 @@ export default function App() {
     setPushEnabling(true)
     setPushMessage('')
     try {
+      if (Capacitor.isNativePlatform()) {
+        await accountRequest('/api/fcm-devices', { method: 'DELETE', expectedUserId: userId })
+        nativeDeviceToken.current = null
+        setPushStatus('Off')
+        setPushMessage('Notifications are off for this account on this device.')
+        return
+      }
       const registration = await navigator.serviceWorker.getRegistration()
       const subscription = await registration?.pushManager?.getSubscription()
       if (subscription) {
@@ -654,7 +746,7 @@ export default function App() {
         })
         await subscription.unsubscribe()
       }
-      setPushStatus('Off')
+      setPushStatus(typeof Notification !== 'undefined' && Notification.permission === 'denied' ? 'Blocked' : 'Off')
       setPushMessage('Notifications are off.')
     } catch (error) {
       setPushMessage(error.message || 'Could not turn off notifications.')
@@ -728,6 +820,10 @@ export default function App() {
   }
   const signOut = async () => {
     try {
+      if (Capacitor.isNativePlatform() && userId) {
+        try { await accountRequest('/api/fcm-devices', { method: 'DELETE', expectedUserId: userId }) }
+        catch { addToast('Could not remove this device’s notification registration.', 'error') }
+      }
       const client = await getSupabaseClient()
       const { error } = await client.auth.signOut({ scope: 'local' })
       if (error) throw error
@@ -822,7 +918,7 @@ export default function App() {
   }
 
   // ── Reader ──
-  const handleRead = async article => {
+  const handleRead = useCallback(async article => {
     const url = article.url
     setReaderArticle(article)
     setReaderImageFailed(false)
@@ -856,9 +952,74 @@ export default function App() {
       if (requestId !== readerRequest.current) return
       setReaderData(fallback)
     }
-  }
+  }, [])
 
-  const closeReader = () => { ++readerRequest.current; setIsReading(false); setReaderArticle(null); setVerdictDetailsOpen(false); stopSpeech(); setIsSpeaking(false); setReaderHindi(null); }
+  const closeReader = () => { ++readerRequest.current; setIsReading(false); setReaderArticle(null); setReaderUrl(null); setReaderData(null); setVerdictDetailsOpen(false); stopSpeech(); setIsSpeaking(false); setReaderHindi(null); }
+
+  const handleReadRef = useRef(handleRead)
+  useEffect(() => { handleReadRef.current = handleRead }, [handleRead])
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    let receivedListener
+    let actionListener
+    PushNotifications.addListener('pushNotificationReceived', notification => {
+      if (notification.body) addToast(notification.body, 'info')
+    }).then(listener => { receivedListener = listener })
+    PushNotifications.addListener('pushNotificationActionPerformed', event => {
+      const url = event.notification.data?.url
+      if (typeof url !== 'string' || !/^https:\/\//i.test(url)) return
+      const existing = displayArticlesRef.current.find(article => article.url === url)
+      handleReadRef.current(existing || {
+        url,
+        title: event.notification.title || 'UpFeed story',
+        description: event.notification.body || '',
+      })
+    }).then(listener => { actionListener = listener })
+    return () => {
+      receivedListener?.remove()
+      actionListener?.remove()
+    }
+  }, [addToast])
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    let listener
+    let callbackListener
+    CapacitorApp.addListener('appUrlOpen', async ({ url }) => {
+      if (typeof url !== 'string' || !url.startsWith('com.upendra.upfeed://login-callback')) return
+      try {
+        const callback = new URL(url)
+        const client = await getSupabaseClient()
+        if (!client) throw new Error('Sign-in is not configured yet.')
+        const code = callback.searchParams.get('code')
+        const tokenHash = callback.searchParams.get('token_hash')
+        const type = callback.searchParams.get('type')
+        const result = code
+          ? await client.auth.exchangeCodeForSession(code)
+          : tokenHash && type ? await client.auth.verifyOtp({ token_hash: tokenHash, type }) : null
+        if (result?.error) throw result.error
+        if (!result?.data?.session) throw new Error('The sign-in link could not be completed. Please try again.')
+        setAuthOpen(false)
+        if (callback.searchParams.has('welcome')) setShowWelcome(true)
+      } catch (error) {
+        addToast(error.message || 'Could not finish sign-in.', 'error')
+      } finally {
+        await Browser.close().catch(() => {})
+      }
+    }).then(handle => { callbackListener = handle })
+    CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+      if (readerUrl || isReading) closeReader()
+      else if (authOpen) { setAuthOpen(false); setPendingSave(null) }
+      else if (preferencesOpen) setPreferencesOpen(false)
+      else if (collPickerFor) setCollPickerFor(null)
+      else if (pendingSave) setPendingSave(null)
+      else if (moreOpen) setMoreOpen(false)
+      else if (canGoBack && window.history.length > 1) window.history.back()
+      else CapacitorApp.exitApp()
+    }).then(handle => { listener = handle })
+    return () => { listener?.remove(); callbackListener?.remove() }
+  }, [readerUrl, isReading, authOpen, preferencesOpen, collPickerFor, pendingSave, moreOpen, addToast])
 
   const handleTranslateReader = async () => {
     if (readerHindi) {

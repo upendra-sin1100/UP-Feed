@@ -23,6 +23,10 @@ npm-debug.log*
 .env.local
 .env.*.local
 
+# Firebase client config and local Android signing material
+android/app/google-services.json
+android/keystore.properties
+
 # IDE
 .vscode/
 .idea/

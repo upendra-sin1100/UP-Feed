@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import getSupabaseClient from './supabase'
+import { API_BASE_URL } from './api'
 
 let refreshInFlight = null
 let expiryNotified = false
@@ -21,10 +22,17 @@ export async function authenticatedFetch(path, options = {}, expectedUserId) {
   const client = await getSupabaseClient()
   if (!client) throw new Error('Sign-in is not configured yet.')
   const { data, error } = await client.auth.getSession()
-  if (error || !data.session) throw new Error('Please sign in to continue.')
+  if (error || !data.session) {
+    if (expectedUserId) {
+      try { await client.auth.signOut({ scope: 'local' }) } catch { /* local session may already be gone */ }
+      notifySessionExpired()
+      throw new Error('Your session expired. Please sign in again.')
+    }
+    throw new Error('Please sign in to continue.')
+  }
   const owner = data.session.user.id
   if (expectedUserId && owner !== expectedUserId) throw new Error('Your account changed. Please try again.')
-  const url = `${import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'}${path}`
+  const url = `${API_BASE_URL}${path}`
   const send = token => fetch(url, {
     ...options,
     headers: { ...options.headers, Authorization: `Bearer ${token}` },

@@ -290,6 +290,7 @@ function PreferencesModal({ preferences, isOnboarding, onSave, onClose, onEnable
         </div>
         <div className="preferences-modal__content">
           {(!isOnboarding || step === 1) ? <>
+          {!isOnboarding && <h2 className="settings-section-title">My interests</h2>}
           <p className="preferences-modal__intro">Choose at least one topic. Other categories will still appear in your feed.</p>
           <div className="interest-options" aria-label="Choose your interests">
             {INTEREST_OPTIONS.map(option => (
@@ -401,6 +402,7 @@ export default function App() {
   const [factchecksByUrl, setFactchecksByUrl] = useState({})
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMenuStyle, setMoreMenuStyle] = useState(null)
+  const [headerCompact, setHeaderCompact] = useState(false)
 
   // Translation states per-article: { [articleId]: { loading, text } }
   const [translations, setTranslations] = useState({})
@@ -515,6 +517,13 @@ export default function App() {
     const handler = e => { if (moreRef.current && !moreRef.current.contains(e.target)) setMoreOpen(false) }
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
+  }, [])
+
+  useEffect(() => {
+    const onScroll = () => setHeaderCompact(window.scrollY > 24)
+    window.addEventListener('scroll', onScroll, { passive: true })
+    onScroll()
+    return () => window.removeEventListener('scroll', onScroll)
   }, [])
 
   useEffect(() => {
@@ -956,7 +965,7 @@ export default function App() {
         onClose={() => { setAuthOpen(false); setPendingSave(null) }}
         onSuccess={() => setAuthOpen(false)} />}
       {/* Header */}
-      <header className="site-header">
+      <header className={`site-header ${headerCompact ? 'site-header--compact' : ''}`}>
         <div className="header-top">
           <div className="header-logo">
             <span className="logo-mark">UP</span>
@@ -1165,6 +1174,12 @@ export default function App() {
       )}
 
       <footer className="site-footer"><span><strong>UpFeed</strong> / Stay curious.</span><span>Read a little. Understand more.</span><button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>Back to top ↑</button></footer>
+      <nav className="mobile-tab-bar" aria-label="Main navigation">
+        <button type="button" className={!isSavedView ? 'active' : ''} aria-current={!isSavedView ? 'page' : undefined} onClick={() => switchTab('technology')}><span aria-hidden="true">⌂</span>Feed</button>
+        <button type="button" className={isSavedView ? 'active' : ''} aria-current={isSavedView ? 'page' : undefined} onClick={() => switchTab('saved')}><Bookmark size={19} />Saved</button>
+        <button type="button" onClick={() => setPreferencesOpen(true)}><span aria-hidden="true">♡</span>Interests</button>
+        <button type="button" onClick={() => setPreferencesOpen(true)}><span aria-hidden="true">⚙</span>Settings</button>
+      </nav>
       {/* Collection picker */}
       {user && (collPickerFor || pendingSave) && (
         <CollectionModal collections={collections}

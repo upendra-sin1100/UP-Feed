@@ -64,6 +64,17 @@ function decodeVapidPublicKey(value) {
   return Uint8Array.from(raw, character => character.charCodeAt(0))
 }
 
+function isAppleMobile() {
+  return typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
+}
+
+function pushUnsupportedMessage() {
+  return isAppleMobile()
+    ? 'Add to Home Screen first, then enable here.'
+    : 'Notifications are not supported by this browser or page context.'
+}
+
 // ── Toast ─────────────────────────────────────────────────────────────────────
 let _toastId = 0
 function useToasts() {
@@ -222,10 +233,11 @@ function CollectionModal({ collections, onSelect, onCreateNew, onClose }) {
   )
 }
 
-function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
+function PreferencesModal({ preferences, isOnboarding, onSave, onClose, onEnablePush, onDisablePush, pushStatus, pushMessage, pushEnabling }) {
   const dialogRef = useRef(null)
   const [selected, setSelected] = useState(preferences.interests || [])
   const [allowUnverified, setAllowUnverified] = useState(Boolean(preferences.allow_unverified_push))
+  const [step, setStep] = useState(1)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -239,12 +251,13 @@ function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
       ? current.filter(value => value !== interest)
       : [...current, interest])
   }
-  const save = async interests => {
-    if (saving) return
+  const save = async (interests, onboardingComplete = true) => {
+    if (saving || (isOnboarding && step === 1 && interests.length === 0)) return
     setSaving(true)
     setError('')
     try {
-      await onSave({ interests, allow_unverified_push: allowUnverified })
+      await onSave({ interests, allow_unverified_push: allowUnverified, onboarding_complete: onboardingComplete })
+      if (isOnboarding && !onboardingComplete) setStep(2)
     } catch (saveError) {
       setError(saveError.message || 'Could not save your preferences.')
     } finally {
@@ -255,7 +268,7 @@ function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
   return (
     <div className="overlay overlay--save" onClick={() => !saving && onClose()}>
       <section
-        className="collection-modal preferences-modal"
+        className={`collection-modal preferences-modal ${isOnboarding ? 'preferences-modal--onboarding' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="preferences-title"
@@ -272,11 +285,12 @@ function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
         }}
       >
         <div className="collection-modal__header">
-          <span id="preferences-title">{isOnboarding ? 'Make UpFeed yours' : 'Your interests'}</span>
+          <span id="preferences-title">{isOnboarding ? (step === 1 ? 'Pick your interests' : 'Get alerts') : 'Settings'}</span>
           <button type="button" className="close-x" aria-label="Close preferences" onClick={() => !saving && onClose()}>✕</button>
         </div>
         <div className="preferences-modal__content">
-          <p className="preferences-modal__intro">Choose what you care about. Other categories will still appear in your feed.</p>
+          {(!isOnboarding || step === 1) ? <>
+          <p className="preferences-modal__intro">Choose at least one topic. Other categories will still appear in your feed.</p>
           <div className="interest-options" aria-label="Choose your interests">
             {INTEREST_OPTIONS.map(option => (
               <button
@@ -291,7 +305,7 @@ function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
               </button>
             ))}
           </div>
-          <label className="unverified-interest">
+          {!isOnboarding && <label className="unverified-interest">
             <input
               type="checkbox"
               checked={allowUnverified}
@@ -299,18 +313,31 @@ function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
               onChange={event => setAllowUnverified(event.target.checked)}
             />
             <span>Allow push notifications for unverified articles</span>
-          </label>
+          </label>}
+          {!isOnboarding && <div className="settings-notifications">
+            <div><h3>Notifications</h3><p className="notification-status">Status: <strong>{pushStatus}</strong></p>
+              {pushMessage && <p className="push-message" role="status">{pushMessage}</p>}</div>
+            <button type="button" className={`notification-toggle ${pushStatus === 'On' ? 'is-on' : ''}`} role="switch" aria-checked={pushStatus === 'On'} disabled={pushEnabling} onClick={pushStatus === 'On' ? onDisablePush : onEnablePush}>{pushStatus === 'On' ? 'Turn off' : 'Turn on'}</button>
+          </div>}
           {error && <p className="auth-error" role="alert">{error}</p>}
           <div className="preferences-modal__actions">
-            {isOnboarding && (
-              <button type="button" className="auth-switch" disabled={saving} onClick={() => save([])}>
-                Skip for now
-              </button>
-            )}
-            <button type="button" className="auth-submit" disabled={saving} onClick={() => save(selected)}>
-              {saving ? 'Saving…' : 'Save preferences'}
+            <button type="button" className="auth-submit" disabled={saving || (isOnboarding && selected.length === 0)} onClick={() => save(selected, !isOnboarding)}>
+              {saving ? 'Saving…' : isOnboarding ? 'Continue' : 'Save preferences'}
             </button>
           </div>
+          </> : <div className="onboarding-alerts">
+            <p className="preferences-modal__intro">Get a quiet heads-up when important stories match your interests, so you can catch up without checking your feed.</p>
+            <div className="notification-status" role="status">Notifications: <strong>{pushStatus}</strong></div>
+            {pushMessage && <p className="push-message" role="status">{pushMessage}</p>}
+            {error && <p className="auth-error" role="alert">{error}</p>}
+            <div className="preferences-modal__actions">
+              <button type="button" className="auth-switch" disabled={saving || pushEnabling} onClick={() => save(selected, true)}>Maybe later</button>
+              <button type="button" className="auth-submit" disabled={saving || pushEnabling} onClick={async () => {
+                const enabled = await onEnablePush()
+                if (enabled) await save(selected, true)
+              }}>{pushEnabling ? 'Enabling…' : 'Enable notifications'}</button>
+            </div>
+          </div>}
         </div>
       </section>
     </div>
@@ -330,6 +357,8 @@ export default function App() {
   const [authOpen, setAuthOpen] = useState(false)
   const [preferencesOpen, setPreferencesOpen] = useState(false)
   const [pushEnabling, setPushEnabling] = useState(false)
+  const [pushStatus, setPushStatus] = useState('Off')
+  const [pushMessage, setPushMessage] = useState('')
   const [preferencesState, setPreferencesState] = useState({ userId: null, data: EMPTY_PREFERENCES, loaded: false })
   const [pendingSave, setPendingSave] = useState(null)
   const [library, setLibrary] = useState({ userId: null, collections: [], bookmarks: [] })
@@ -394,9 +423,9 @@ export default function App() {
   const userId = user?.id
   const pushSupported = typeof window !== 'undefined'
     && window.isSecureContext
+    && typeof Notification !== 'undefined'
+    && typeof PushManager !== 'undefined'
     && 'serviceWorker' in navigator
-    && 'PushManager' in window
-    && 'Notification' in window
   const preferencesLoaded = !userId || (preferencesState.userId === userId && preferencesState.loaded)
   const userPreferences = userId && preferencesState.userId === userId
     ? preferencesState.data
@@ -414,7 +443,7 @@ export default function App() {
           onboarding_complete: Boolean(data.onboarding_complete),
         }
         setPreferencesState({ userId, data: next, loaded: true })
-        setPreferencesOpen(!next.onboarding_complete)
+        setPreferencesOpen(!next.onboarding_complete && !next.interests.length)
       })
       .catch(error => {
         if (!active) return
@@ -425,6 +454,27 @@ export default function App() {
       })
     return () => { active = false }
   }, [userId, addToast])
+
+  useEffect(() => {
+    let active = true
+    const readStatus = async () => {
+      if (!userId) { setPushStatus('Off'); return }
+      if (typeof Notification === 'undefined' || !('serviceWorker' in navigator) || typeof PushManager === 'undefined') {
+        setPushStatus('Off')
+        return
+      }
+      if (Notification.permission === 'denied') { setPushStatus('Blocked'); return }
+      try {
+        const registration = await navigator.serviceWorker.getRegistration()
+        const subscription = await registration?.pushManager?.getSubscription()
+        if (active) setPushStatus(subscription ? 'On' : 'Off')
+      } catch {
+        if (active) setPushStatus('Off')
+      }
+    }
+    readStatus()
+    return () => { active = false }
+  }, [userId])
 
   // ── Theme sync (system default on first load, persist user toggle) ──
   useEffect(() => {
@@ -524,26 +574,40 @@ export default function App() {
     const saved = await accountRequest('/api/preferences', {
       method: 'PUT',
       expectedUserId: userId,
-      body: JSON.stringify({ ...next, onboarding_complete: true }),
+      body: JSON.stringify({ ...next, onboarding_complete: Boolean(next.onboarding_complete) }),
     })
     setPreferencesState({ userId, data: saved, loaded: true })
-    setPreferencesOpen(false)
-    addToast('Your preferences are saved.', 'success')
+    if (saved.onboarding_complete) {
+      setPreferencesOpen(false)
+      addToast('Your preferences are saved.', 'success')
+    }
   }
   const enablePushNotifications = async () => {
     const publicKey = import.meta.env.VITE_VAPID_PUBLIC_KEY
     if (!pushSupported) {
-      addToast('Push notifications are not supported in this browser or context.', 'error')
-      return
+      setPushMessage(pushUnsupportedMessage())
+      return false
     }
     if (!publicKey) {
-      addToast('Set VITE_VAPID_PUBLIC_KEY in the frontend environment first.', 'error')
-      return
+      setPushMessage('Notifications are not configured: VITE_VAPID_PUBLIC_KEY is missing.')
+      return false
     }
+    setPushMessage('')
+    // Keep the permission request directly in the user click handler.
+    const permissionRequest = Notification.requestPermission()
     setPushEnabling(true)
     try {
-      const permission = await Notification.requestPermission()
-      if (permission !== 'granted') throw new Error('Allow notifications in your browser to continue.')
+      const permission = await permissionRequest
+      if (permission === 'denied') {
+        setPushStatus('Blocked')
+        setPushMessage('Notifications are blocked. Allow them in your browser’s site settings, then try again.')
+        return false
+      }
+      if (permission !== 'granted') {
+        setPushStatus('Off')
+        setPushMessage('Notification permission was not granted. You can try again anytime.')
+        return false
+      }
       const registration = await navigator.serviceWorker.register('/service-worker.js')
       const existing = await registration.pushManager.getSubscription()
       const subscription = existing || await registration.pushManager.subscribe({
@@ -557,12 +621,35 @@ export default function App() {
         expectedUserId: userId,
         body: JSON.stringify({ endpoint: subscription.endpoint, keys }),
       })
-      addToast('Notifications are enabled.', 'success')
+      setPushStatus('On')
+      setPushMessage('Notifications are enabled.')
+      return true
     } catch (error) {
-      addToast(error.message || 'Could not enable notifications.', 'error')
+      setPushMessage(error.message || 'Could not enable notifications.')
+      return false
     } finally {
       setPushEnabling(false)
     }
+  }
+  const disablePushNotifications = async () => {
+    setPushEnabling(true)
+    setPushMessage('')
+    try {
+      const registration = await navigator.serviceWorker.getRegistration()
+      const subscription = await registration?.pushManager?.getSubscription()
+      if (subscription) {
+        const keys = subscription.toJSON().keys
+        await accountRequest('/api/push-subscriptions', {
+          method: 'DELETE', expectedUserId: userId,
+          body: JSON.stringify({ endpoint: subscription.endpoint, keys }),
+        })
+        await subscription.unsubscribe()
+      }
+      setPushStatus('Off')
+      setPushMessage('Notifications are off.')
+    } catch (error) {
+      setPushMessage(error.message || 'Could not turn off notifications.')
+    } finally { setPushEnabling(false) }
   }
   const runSearch = q => {
     if (!q.trim()) return
@@ -855,9 +942,14 @@ export default function App() {
       {user && preferencesLoaded && preferencesOpen && (
         <PreferencesModal
           preferences={userPreferences}
-          isOnboarding={!userPreferences.onboarding_complete}
+          isOnboarding={!userPreferences.onboarding_complete && !userPreferences.interests.length}
           onSave={saveUserPreferences}
           onClose={() => setPreferencesOpen(false)}
+          onEnablePush={enablePushNotifications}
+          onDisablePush={disablePushNotifications}
+          pushStatus={pushStatus}
+          pushMessage={pushMessage}
+          pushEnabling={pushEnabling}
         />
       )}
       {authOpen && !user && <AuthModal configured={configured}
@@ -874,7 +966,7 @@ export default function App() {
             </div>
           </div>
           <div className="header-controls">
-            {user ? <div className="account-controls"><span title={user.email}>{user.email}</span><button disabled={!preferencesLoaded} onClick={() => setPreferencesOpen(true)}>Settings</button><button disabled={!preferencesLoaded || pushEnabling || !pushSupported} title={!pushSupported ? 'Push notifications require a supported browser and secure context.' : undefined} onClick={enablePushNotifications}>{pushEnabling ? 'Enabling…' : 'Enable notifications'}</button><button onClick={signOut}>Sign out</button></div>
+            {user ? <div className="account-controls"><span title={user.email}>{user.email}</span><button disabled={!preferencesLoaded} onClick={() => setPreferencesOpen(true)}>Settings</button><button disabled={!preferencesLoaded || pushEnabling} onClick={pushStatus === 'On' ? disablePushNotifications : enablePushNotifications}>{pushEnabling ? 'Updating…' : pushStatus === 'On' ? 'Notifications on' : 'Enable notifications'}</button><button onClick={signOut}>Sign out</button></div>
               : <button className="account-button" disabled={authLoading} onClick={() => setAuthOpen(true)}>{authLoading ? 'Loading account…' : 'Sign in'}</button>}
             <div className="search-wrap">
               <input aria-label="Search stories" className="search-input" placeholder="Search stories…"

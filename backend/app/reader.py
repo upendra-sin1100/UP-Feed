@@ -3,7 +3,6 @@ import ipaddress
 import json
 import re
 import socket
-from functools import lru_cache
 from time import time
 from urllib.parse import urljoin, urlsplit
 import requests
@@ -108,7 +107,6 @@ def extract_page(url, html):
         message=None if full else 'This publisher does not provide the full article to the reader. You can continue on its website.')
 
 
-@lru_cache(maxsize=64)
 def _read(url, bucket):
     resolved, html = fetch_page(url)
     return extract_page(resolved, html)

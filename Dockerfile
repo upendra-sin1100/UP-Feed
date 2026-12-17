@@ -15,8 +15,6 @@ RUN apt-get update && apt-get install -y \
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
-RUN python -c "import nltk; nltk.download('punkt'); nltk.download('stopwords')"
-
 COPY backend/app ./app
 
 EXPOSE 8000

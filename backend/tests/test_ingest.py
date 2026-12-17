@@ -88,6 +88,71 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(clusters[0], clusters[1])
         self.assertNotEqual(clusters[1], clusters[2])
 
+    def test_hash_embeddings_cluster_outlet_variants_not_distinct_headlines(self):
+        titles = [
+            "Federal Reserve cuts interest rates by quarter point as inflation cools",
+            "Fed cuts interest rates by a quarter point as inflation cools",
+            "Federal Reserve holds interest rates steady as inflation cools",
+        ]
+
+        embeddings = ingest._encode_titles(titles)
+        clusters = ingest._assign_clusters(embeddings, {})
+
+        self.assertEqual(embeddings.shape, (3, 384))
+        np.testing.assert_allclose(np.linalg.norm(embeddings, axis=1), 1.0, atol=1e-6)
+        self.assertEqual(clusters[0], clusters[1])
+        self.assertNotEqual(clusters[0], clusters[2])
+
+    def test_hash_embeddings_are_stable_normalized_and_384_dimensional(self):
+        titles = ["ＦＥＤ cuts rates", "fed cuts rates", "!!!"]
+
+        first = ingest._encode_titles(titles)
+        second = ingest._encode_titles(titles)
+
+        self.assertEqual(first.shape, (3, ingest.EMBEDDING_DIMENSION))
+        self.assertEqual(first.dtype, np.float32)
+        np.testing.assert_array_equal(first, second)
+        np.testing.assert_allclose(np.linalg.norm(first[:2], axis=1), 1.0, atol=1e-6)
+        np.testing.assert_array_equal(first[2], np.zeros(ingest.EMBEDDING_DIMENSION))
+
+    def test_database_matches_sends_small_batches_with_global_indices(self):
+        client = unittest.mock.Mock()
+        client.rpc.return_value.execute.side_effect = [
+            type("Response", (), {"data": [{
+                "query_index": 0, "cluster_id": "cluster-a", "similarity": 0.9,
+            }]})(),
+            type("Response", (), {"data": [{
+                "query_index": 2, "cluster_id": "cluster-b", "similarity": 0.8,
+            }]})(),
+            type("Response", (), {"data": [{
+                "query_index": 4, "cluster_id": "cluster-c", "similarity": 0.7,
+            }]})(),
+        ]
+        embeddings = np.eye(5, ingest.EMBEDDING_DIMENSION, dtype=np.float32)
+
+        with patch.object(ingest, "DB_MATCH_BATCH_SIZE", 2):
+            matches = ingest._database_matches(client, embeddings)
+
+        self.assertEqual(set(matches), {0, 2, 4})
+        self.assertEqual(client.rpc.call_count, 3)
+        queries = [
+            call.args[1]["query_embeddings"]
+            for call in client.rpc.call_args_list
+        ]
+        self.assertEqual([[row["index"] for row in batch] for batch in queries], [
+            [0, 1],
+            [2, 3],
+            [4],
+        ])
+
+    def test_similarity_threshold_can_be_overridden_without_required_env_setup(self):
+        with patch.dict("os.environ", {"ARTICLE_SIMILARITY_THRESHOLD": "0.61"}):
+            self.assertEqual(ingest._configured_similarity_threshold(), 0.61)
+
+        with patch.dict("os.environ", {"ARTICLE_SIMILARITY_THRESHOLD": "nan"}):
+            with self.assertRaises(RuntimeError):
+                ingest._configured_similarity_threshold()
+
     def test_cleanup_old_articles_calls_retention_rpc(self):
         client = unittest.mock.Mock()
         client.rpc.return_value.execute.return_value = unittest.mock.Mock(data=4)

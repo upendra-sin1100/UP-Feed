@@ -1,4 +1,5 @@
 """Secret-protected cron endpoints for ingest, classify, and fact-check jobs."""
+import gc
 import hmac
 import logging
 import os
@@ -170,6 +171,8 @@ def _run_stage(
         _record_stage_error(summary, stage, error)
         summary[stage] = fallback
         return fallback
+    finally:
+        gc.collect()
 
 
 @router.post("/run")
@@ -236,6 +239,7 @@ def run_pipeline(x_cron_token: Optional[str] = Header(default=None, alias="X-Cro
                 ),
                 {"classified": 0, "failed": 0, "batches": 0, "article_ids": []},
             )
+            article_ids = None
             if isinstance(classification, dict):
                 if classification.get("stopped_early"):
                     stopped_early = True
@@ -249,12 +253,18 @@ def run_pipeline(x_cron_token: Optional[str] = Header(default=None, alias="X-Cro
                     key: value for key, value in classification.items()
                     if key != "article_ids"
                 }
+            del classification, article_ids
+            gc.collect()
         else:
             stopped_early = True
             summary["classify"] = {"skipped": "time budget exhausted"}
 
         factcheck_summary = {"selected": 0, "checked": 0, "failed": 0}
         if not _budget_nearly_used(deadline, safety_margin):
+            client = None
+            candidates = []
+            article = None
+            result = None
             try:
                 client = _database_client()
                 candidates = _factcheck_candidates(
@@ -274,6 +284,12 @@ def run_pipeline(x_cron_token: Optional[str] = Header(default=None, alias="X-Cro
             except Exception as error:
                 _record_stage_error(summary, "factcheck", error)
                 summary["factcheck"] = factcheck_summary
+            finally:
+                candidates.clear()
+                client = None
+                article = None
+                result = None
+                gc.collect()
         else:
             stopped_early = True
             summary["factcheck"] = {"skipped": "time budget exhausted"}

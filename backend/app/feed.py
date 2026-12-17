@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 FRESH_SECONDS = 300
 EDITION_SECONDS = 1800
-MAX_EDITIONS = 128
+MAX_EDITIONS = 16
 _editions = OrderedDict()
 _lock = RLock()
 

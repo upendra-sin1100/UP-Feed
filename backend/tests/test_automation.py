@@ -51,6 +51,22 @@ class ArticlesClient:
 
 
 class AutomationTests(unittest.TestCase):
+    def test_run_stage_collects_garbage_after_returning_its_result(self):
+        summary = {}
+        result = {"finished": True}
+
+        with patch.object(automation.gc, "collect") as collect:
+            returned = automation._run_stage(
+                summary,
+                "sample",
+                lambda: result,
+                {},
+            )
+
+        self.assertIs(returned, result)
+        self.assertEqual(summary["sample"], result)
+        collect.assert_called_once_with()
+
     def test_run_endpoint_checks_secret_then_runs_bounded_stages(self):
         settings = {
             "time_budget": 60,

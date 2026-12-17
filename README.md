@@ -71,7 +71,6 @@ For the current database migrations and authentication setup, follow
 
 3. Create `.env` file in `backend/` with:
    ```env
-   NEWS_API_KEY=your_news_api_key_here
    VITE_SUPABASE_URL=https://your-project.supabase.co
    VITE_SUPABASE_PUBLISHABLE_KEY=your_publishable_key
    SUPABASE_URL=https://your-project.supabase.co
@@ -109,6 +108,25 @@ For the current database migrations and authentication setup, follow
    ```
 
 4. Open http://localhost:5173 in your browser.
+
+### Google sign-in
+
+In Supabase Authentication settings, enable the Google provider and configure
+its OAuth client credentials. Copy the callback URL shown in Supabase's Google
+provider settings into the Google Cloud OAuth client's authorized redirect
+URIs. Keep the Google client secret in Supabase; it is not a frontend setting.
+
+Set the Supabase Site URL to `https://up-feed.vercel.app` and allow these
+redirect URLs:
+
+- `https://up-feed.vercel.app`
+- `http://localhost:5173`
+- `http://localhost:5173/?welcome=1` (email confirmation)
+
+The app sends users back to the origin they signed in from. For other local
+origins such as `http://127.0.0.1:5173`, add that origin to Supabase's Redirect
+URLs as well. See [AUTH_SETUP.md](AUTH_SETUP.md) for email confirmation and
+private saved-story setup.
 
 ## Environment Variables
 
@@ -173,8 +191,9 @@ Apply `backend/migrations/003_ingested_articles.sql` in the Supabase SQL editor,
 set the backend-only `SUPABASE_SERVICE_ROLE_KEY` in `backend/.env`, install
 `backend/requirements.txt`, then run `python -m app.ingest` from `backend/`.
 The ingester fetches the configured NewsAPI and GNews feeds when their keys are
-set, plus the existing BBC and Guardian RSS feeds. It uses the
-`all-MiniLM-L6-v2` sentence-transformers model to cluster similar headlines.
+set, plus the existing BBC and Guardian RSS feeds. It uses deterministic,
+384-dimensional NumPy hashing vectors to cluster similar headlines without
+downloading a model or installing PyTorch.
 The stored `text` field is limited to the description/snippet supplied by those
 feeds; it does not scrape full publisher articles. The service-role key must
 never be exposed in a `VITE_` variable.

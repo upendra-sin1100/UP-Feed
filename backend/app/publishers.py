@@ -65,7 +65,7 @@ def parse_feed(xml, feed_url):
     return articles
 
 
-@lru_cache(maxsize=96)
+@lru_cache(maxsize=16)
 def _fetch(url, bucket):
     response = requests.get(url, timeout=8, headers={'User-Agent': 'UpFeed/1.0 RSS reader'})
     response.raise_for_status()
@@ -95,7 +95,7 @@ def fetch_publisher_feeds(query, search=False, skip_urls=None, on_result=None):
                 on_result(url, 0, type(error).__name__)
             return []
 
-    with ThreadPoolExecutor(max_workers=8) as executor:
+    with ThreadPoolExecutor(max_workers=4) as executor:
         articles = [a for group in executor.map(fetch, active_urls) for a in group]
     if search:
         terms = query.casefold().split()

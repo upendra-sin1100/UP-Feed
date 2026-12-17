@@ -623,6 +623,7 @@ export default function App() {
       const client = await getSupabaseClient()
       const { error } = await client.auth.signOut({ scope: 'local' })
       if (error) throw error
+      setAuthOpen(false)
       setLibrary({ userId: null, collections: [], bookmarks: [] })
       setCollPickerFor(null); setPendingSave(null); setActiveColl(null)
       addToast('Signed out.', 'info')
@@ -847,7 +848,7 @@ export default function App() {
           onClose={() => setPreferencesOpen(false)}
         />
       )}
-      {authOpen && <AuthModal configured={configured}
+      {authOpen && !user && <AuthModal configured={configured}
         onClose={() => { setAuthOpen(false); setPendingSave(null) }}
         onSuccess={() => setAuthOpen(false)} />}
       {/* Header */}

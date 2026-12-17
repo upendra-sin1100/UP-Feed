@@ -13,7 +13,7 @@ A full-stack news aggregation and reading app that pulls trending stories from R
 - 💾 **Bookmarks & Collections** – Save articles to custom collections with color tags
 - 🤖 **AI Summarization** – Extract article text and auto-summarize using NLTK
 - 🎙️ **Text-to-Speech** – Listen to summaries and articles
-- 📱 **Responsive UI** – Works on desktop and mobile (Capacitor support)
+- 📱 **Responsive UI** – Works on desktop and mobile, with an Android app built from the same React/Vite frontend
 - 🌙 **Dark Mode** – Built-in theme toggle
 - 🔐 **Private saved stories** – Supabase sign-in with account-owned bookmarks and collections
 
@@ -45,7 +45,7 @@ A full-stack news aggregation and reading app that pulls trending stories from R
 
 ## Prerequisites
 
-- **Node.js 18+** (frontend)
+- **Node.js 20+** (frontend; use a current Node LTS)
 - **Python 3.10+** (backend)
 - **Supabase account** (required for sign-in and saved stories; news browsing works without it)
 
@@ -97,7 +97,7 @@ For the current database migrations and authentication setup, follow
 
 2. Create `.env` file in `frontend/` with:
    ```env
-   VITE_API_URL=http://127.0.0.1:8000
+   VITE_API_URL=https://upfeed.onrender.com
    VITE_SUPABASE_URL=https://your-project.supabase.co
    VITE_SUPABASE_PUBLISHABLE_KEY=your_publishable_key
    ```
@@ -158,6 +158,7 @@ provider's environment settings. Never commit them to Git.
 | `VAPID_PUBLIC_KEY` | Web Push application public key | `your_vapid_public_key` |
 | `VAPID_PRIVATE_KEY` | Server-only Web Push private key (PEM) | `your_vapid_private_key` |
 | `VAPID_SUBJECT` | Contact URI used for Web Push | `mailto:admin@example.com` |
+| `FCM_SERVICE_ACCOUNT_JSON` | Secret Firebase service-account JSON used for Android push sending | Set the private JSON in the backend host only |
 
 The Groq model settings default to GPT-OSS 20B (`fast`) and GPT-OSS 120B
 (`smart`). Groq requests allow 4096 completion tokens for reasoning plus the
@@ -184,6 +185,7 @@ SQL editor:
 5. `006_user_interests.sql` — per-user interests, RLS, and feed ranking.
 6. `007_notification_copy.sql` — validated push title/body columns.
 7. `008_web_push.sql` — RLS-protected subscriptions and atomic daily limits.
+8. `017_native_push_devices.sql` — RLS-protected Android FCM device tokens, applied after migrations 001–016.
 
 ### News ingestion
 
@@ -247,7 +249,7 @@ at deploy/build time, not on each cron run.
 
 | Variable | Description | Example |
 |----------|-------------|----------|
-| `VITE_API_URL` | Backend API endpoint | `http://127.0.0.1:8000` |
+| `VITE_API_URL` | Deployed Render backend API URL; do not set to localhost | `https://upfeed.onrender.com` |
 | `VITE_SUPABASE_URL` | Supabase project URL | `https://proj.supabase.co` |
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | Supabase anon key | `sb_publishable_...` |
 | `VITE_VAPID_PUBLIC_KEY` | Same public VAPID key as the backend setting | `your_vapid_public_key` |
@@ -257,6 +259,51 @@ Use the same VAPID public key in `VAPID_PUBLIC_KEY` and
 permission, registers `frontend/public/service-worker.js`, and saves the
 subscription to the signed-in user's row. Notification clicks open the
 publisher article.
+
+### Android app (Capacitor)
+
+Capacitor 8 and the Android platform are initialized. Use Node 20+ and Android
+Studio with its Android SDK installed. Set `VITE_API_URL` to the deployed
+Render backend before building the app.
+
+1. Register a Firebase Android app with package ID `com.upendra.upfeed`, enable
+   Firebase Cloud Messaging, and place its client config at
+   `frontend/android/app/google-services.json`. Git ignores this local file.
+2. Apply migration
+   [`backend/migrations/017_native_push_devices.sql`](backend/migrations/017_native_push_devices.sql)
+   after migrations 001–016. It creates an FCM device-token table protected by
+   per-user RLS.
+3. Set the backend secret `FCM_SERVICE_ACCOUNT_JSON` to the Firebase service
+   account JSON with permission to send Firebase Cloud Messaging messages.
+   Never commit the JSON or expose it in a `VITE_` variable. Website Web Push
+   continues to use VAPID.
+4. Allow `com.upendra.upfeed://login-callback` in Supabase Auth redirect URLs
+   for native Google sign-in and email confirmation. If overriding
+   `CORS_ALLOWED_ORIGINS`, include `https://localhost` and
+   `capacitor://localhost`.
+5. From `frontend/`, run `npm install`, `npm run android:sync`, then
+   `npm run android:open`. `android:sync` builds the website and syncs assets
+   and plugins to Android. No React Router is used; the app keeps the root
+   route, and Capacitor handles native authentication deep links.
+
+#### Build a debug APK
+
+In Android Studio, open the project with `npm run android:open`, wait for Gradle
+sync, then choose **Build → Build Bundle(s) / APK(s) → Build APK(s)**. Android
+Studio reports the APK, normally
+`frontend/android/app/build/outputs/apk/debug/app-debug.apk`.
+
+#### Build a signed release AAB
+
+Choose **Build → Generate Signed Bundle / APK**, select **Android App Bundle**,
+then select or create a keystore. Keep the keystore and passwords outside Git
+and in secure backups. Select the `release` variant and finish the wizard. The
+bundle is normally
+`frontend/android/app/build/outputs/bundle/release/app-release.aab`.
+
+No new frontend env variable is required for native push. Existing
+`VITE_API_URL`, Supabase settings, and website-only `VITE_VAPID_PUBLIC_KEY`
+remain in use; `FCM_SERVICE_ACCOUNT_JSON` is the only new backend env var.
 
 ### Local tests
 

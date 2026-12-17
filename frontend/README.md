@@ -1,16 +1,72 @@
-# React + Vite
+# UpFeed frontend and Android app
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The frontend is a React 19 and Vite app. The same built `dist/` is packaged
+for Android with Capacitor 8.
 
-Currently, two official plugins are available:
+## Environment
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Set these Vite variables in your deployment environment or local ignored
+`.env` file:
 
-## React Compiler
+| Variable | Use |
+| --- | --- |
+| `VITE_API_URL` | HTTPS URL of the deployed Render backend. Never use localhost; local and non-Render URLs fall back to `https://upfeed.onrender.com`. |
+| `VITE_SUPABASE_URL` | Supabase project URL for authentication. |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key (`VITE_SUPABASE_KEY` is supported as a legacy fallback). |
+| `VITE_VAPID_PUBLIC_KEY` | Optional; browser Web Push only. Android uses FCM. |
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Do not place service-account credentials or private keys in frontend variables.
 
-## Expanding the ESLint configuration
+## Website development
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+```sh
+npm install
+npm run dev
+```
+
+Run `npm run lint` and `npm run build` before shipping frontend changes.
+
+## Android development
+
+Capacitor has already been initialized with app ID `com.upendra.upfeed`,
+`androidScheme: "https"`, and an existing Android project. Use Node 20+ and
+Android Studio with its SDK installed.
+
+1. Set `VITE_API_URL` to the production Render API URL before building.
+2. In Firebase, register the Android package `com.upendra.upfeed`, enable
+   Firebase Cloud Messaging, and put the Firebase client config at
+   `android/app/google-services.json`. That file is ignored by Git.
+3. Apply Supabase migration
+   [`../backend/migrations/017_native_push_devices.sql`](../backend/migrations/017_native_push_devices.sql)
+   after migrations 001–016. Configure backend secret `FCM_SERVICE_ACCOUNT_JSON`
+   with the Firebase service-account JSON that can send FCM messages. Never
+   commit that credential.
+4. Allow `com.upendra.upfeed://login-callback` in Supabase Auth redirect URLs
+   for native OAuth and email confirmation.
+5. Build and open Android Studio:
+
+   ```sh
+   npm run android:sync
+   npm run android:open
+   ```
+
+`android:sync` runs the Vite production build and `npx cap sync android`.
+Android push uses the native Capacitor Push Notifications plugin and FCM;
+website Web Push remains unchanged. The project uses no React Router, and the
+native callback is handled by Capacitor's app URL event.
+
+### Debug APK
+
+In Android Studio, choose **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+The APK is normally at
+`android/app/build/outputs/apk/debug/app-debug.apk`.
+
+### Signed release AAB
+
+Choose **Build → Generate Signed Bundle / APK → Android App Bundle**. Select or
+create a keystore, keep its files and passwords outside the repository, choose
+the `release` variant, and finish. The output is normally at
+`android/app/build/outputs/bundle/release/app-release.aab`.
+
+See the repository [README](../README.md) for backend setup, migration order,
+and additional deployment notes.

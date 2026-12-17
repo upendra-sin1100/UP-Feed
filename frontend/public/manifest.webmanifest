@@ -1,0 +1,14 @@
+{
+  "name": "UpFeed",
+  "short_name": "UpFeed",
+  "description": "A little perspective. Every day.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7f5ef",
+  "theme_color": "#b23b16",
+  "icons": [
+    { "src": "/upfeed-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/upfeed-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

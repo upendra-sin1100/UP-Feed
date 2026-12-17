@@ -3,7 +3,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import './App.css'
 import './edition.css'
 import useFeed from './lib/useFeed'
-import useAuth, { accountRequest } from './lib/useAuth'
+import useAuth, { accountRequest, authenticatedFetch } from './lib/useAuth'
 import getSupabaseClient from './lib/supabase'
 import AuthModal from './AuthModal'
 import { Search, Sun, Moon, RefreshCw, ArrowUpRight, Bookmark, Newspaper } from 'lucide-react'
@@ -68,10 +68,17 @@ function decodeVapidPublicKey(value) {
 let _toastId = 0
 function useToasts() {
   const [toasts, setToasts] = useState([])
+  const recent = useRef(new Map())
   const add = useCallback((message, type = 'info', duration = 3500) => {
+    const key = `${type}:${message}`
+    if (recent.current.has(key)) return
     const id = ++_toastId
+    recent.current.set(key, id)
     setToasts(p => [...p, { id, message, type }])
-    setTimeout(() => setToasts(p => p.filter(t => t.id !== id)), duration)
+    setTimeout(() => {
+      recent.current.delete(key)
+      setToasts(p => p.filter(t => t.id !== id))
+    }, duration)
   }, [])
   const remove = useCallback(id => setToasts(p => p.filter(t => t.id !== id)), [])
   return { toasts, addToast: add, removeToast: remove }
@@ -376,6 +383,12 @@ export default function App() {
   const sentinelRef = useRef(null)   // infinite scroll sentinel
   const readerRequest = useRef(0)
 
+  useEffect(() => {
+    const onExpired = () => addToast('Your session expired. Please sign in again.', 'error', 6000)
+    window.addEventListener('upfeed-session-expired', onExpired)
+    return () => window.removeEventListener('upfeed-session-expired', onExpired)
+  }, [addToast])
+
   const isSavedView = activeTab === 'saved'
   const activeTabLabel = ALL_TABS.find(t => t.slug === activeTab)?.label || activeTab
   const userId = user?.id
@@ -478,12 +491,11 @@ export default function App() {
     const controller = new AbortController()
     const loadFactchecks = async () => {
       try {
-        const response = await fetch(`${API}/articles?page=1&limit=100`, {
+        const response = session?.access_token
+          ? await authenticatedFetch('/articles?page=1&limit=100', {
           signal: controller.signal,
-          headers: session?.access_token
-            ? { Authorization: `Bearer ${session.access_token}` }
-            : {},
-        })
+          })
+          : await fetch(`${API}/articles?page=1&limit=100`, { signal: controller.signal })
         const result = await response.json()
         if (!response.ok || result.status !== 'success') {
           throw new Error(result.detail || 'Could not load fact-checks.')

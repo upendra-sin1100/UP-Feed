@@ -1,6 +1,55 @@
 import { useEffect, useState } from 'react'
 import getSupabaseClient from './supabase'
 
+let refreshInFlight = null
+let expiryNotified = false
+
+function notifySessionExpired() {
+  if (expiryNotified) return
+  expiryNotified = true
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('upfeed-session-expired'))
+}
+
+async function refreshSession(client) {
+  if (!refreshInFlight) {
+    refreshInFlight = client.auth.refreshSession().finally(() => { refreshInFlight = null })
+  }
+  return refreshInFlight
+}
+
+export async function authenticatedFetch(path, options = {}, expectedUserId) {
+  const client = await getSupabaseClient()
+  if (!client) throw new Error('Sign-in is not configured yet.')
+  const { data, error } = await client.auth.getSession()
+  if (error || !data.session) throw new Error('Please sign in to continue.')
+  const owner = data.session.user.id
+  if (expectedUserId && owner !== expectedUserId) throw new Error('Your account changed. Please try again.')
+  const url = `${import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'}${path}`
+  const send = token => fetch(url, {
+    ...options,
+    headers: { ...options.headers, Authorization: `Bearer ${token}` },
+  })
+  let response = await send(data.session.access_token)
+  if (response.status === 401) {
+    if (import.meta.env.DEV) console.warn(`API returned 401: ${path}`)
+    try {
+      const refreshed = await refreshSession(client)
+      const session = refreshed.data?.session
+      if (refreshed.error || !session || session.user.id !== owner) throw new Error('Session refresh failed')
+      response = await send(session.access_token)
+      if (response.status === 401) throw new Error('Refreshed session was rejected')
+      expiryNotified = false
+    } catch {
+      try { await client.auth.signOut({ scope: 'local' }) } catch { /* local session may already be gone */ }
+      notifySessionExpired()
+      throw new Error('Your session expired. Please sign in again.')
+    }
+  }
+  const current = await client.auth.getSession()
+  if (current.data.session?.user.id !== owner) throw new Error('Your account changed. Please try again.')
+  return response
+}
+
 export default function useAuth() {
   const [state, setState] = useState({ session: null, loading: true, configured: true })
   useEffect(() => {
@@ -21,19 +70,11 @@ export default function useAuth() {
 
 export async function accountRequest(path, options = {}) {
   const { expectedUserId, ...requestOptions } = options
-  const client = await getSupabaseClient()
-  if (!client) throw new Error('Sign-in is not configured yet.')
-  const { data, error } = await client.auth.getSession()
-  if (error || !data.session) throw new Error('Please sign in to save stories.')
-  const owner = data.session.user.id
-  if (expectedUserId && owner !== expectedUserId) throw new Error('Your account changed. Please try again.')
-  const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'}${path}`, {
+  const response = await authenticatedFetch(path, {
     ...requestOptions,
-    headers: { 'Content-Type': 'application/json', ...requestOptions.headers, Authorization: `Bearer ${data.session.access_token}` },
-  })
+    headers: { 'Content-Type': 'application/json', ...requestOptions.headers },
+  }, expectedUserId)
   const result = await response.json()
-  const current = await client.auth.getSession()
-  if (current.data.session?.user.id !== owner) throw new Error('Your account changed. Please try again.')
   if (!response.ok || result.status !== 'success') {
     const message = typeof result.detail === 'string' ? result.detail : result.message
     throw new Error(message || 'Could not save your changes. Please try again.')

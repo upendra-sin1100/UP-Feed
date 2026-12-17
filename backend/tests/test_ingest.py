@@ -1,3 +1,4 @@
+import test_safety
 import hashlib
 import unittest
 from unittest.mock import patch
@@ -5,9 +6,48 @@ from unittest.mock import patch
 import numpy as np
 
 from app import ingest
+from app.publishers import parse_feed
 
 
 class IngestTests(unittest.TestCase):
+    def test_ingest_skips_guardian_shopping_and_affiliate_urls(self):
+        for url in (
+            "https://www.theguardian.com/thefilter/2026/1/best-gadgets",
+            "https://www.theguardian.com/thefilter-us/2026/1/gift-guide",
+        ):
+            with self.subTest(url=url):
+                self.assertIsNone(ingest._metadata({"url": url, "title": "Shopping guide"}))
+
+    def test_bbc_rss_item_uses_largest_media_image(self):
+        xml = b'''<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><title>BBC News</title><item>
+        <title>Sample BBC story</title><link>https://www.bbc.com/news/sample</link>
+        <description>A BBC report</description>
+        <media:thumbnail url="https://ichef.bbci.co.uk/news/240/cpsprodpb/small.jpg" width="240" />
+        <media:content url="https://ichef.bbci.co.uk/news/1024/cpsprodpb/large.jpg" width="1024" />
+        </item></channel></rss>'''
+        raw = parse_feed(xml, "https://feeds.bbci.co.uk/news/rss.xml")[0]
+
+        self.assertEqual(
+            ingest._metadata(raw)["image_url"],
+            "https://ichef.bbci.co.uk/news/1024/cpsprodpb/large.jpg",
+        )
+
+    def test_guardian_rss_item_uses_first_description_image_and_https_only(self):
+        xml = b'''<rss><channel><title>The Guardian</title><item>
+        <title>Sample Guardian story</title><link>https://www.theguardian.com/world/sample</link>
+        <description>&lt;p&gt;Story&lt;/p&gt;&lt;img src="https://media.guim.co.uk/first.jpg"/&gt;&lt;img src="https://media.guim.co.uk/second.jpg"/&gt;</description>
+        <enclosure url="https://media.guim.co.uk/audio.mp3" type="audio/mpeg" />
+        </item></channel></rss>'''
+        raw = parse_feed(xml, "https://www.theguardian.com/world/rss")[0]
+
+        self.assertEqual(
+            ingest._metadata(raw)["image_url"],
+            "https://media.guim.co.uk/first.jpg",
+        )
+
+        raw["image_url"] = "http://media.guim.co.uk/insecure.jpg"
+        self.assertIsNone(ingest._metadata(raw)["image_url"])
+
     def test_normalize_article_hashes_url_and_keeps_expected_shape(self):
         article = {
             "url": "https://example.com/story",

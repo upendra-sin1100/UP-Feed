@@ -22,6 +22,7 @@ DOMAIN_CONFIG_PATH = Path(__file__).with_name("domain_reliability.json")
 CACHE_TABLE = "upfeed_factchecks"
 FACT_CHECK_API_URL = "https://factchecktools.googleapis.com/v1alpha1/claims:search"
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
+FACTCHECK_LOGIC_VERSION = 3
 DUCKDUCKGO_SEARCH_URL = "https://html.duckduckgo.com/html/"
 REQUEST_TIMEOUT_SECONDS = 12
 MAX_WEB_RESULTS = 5
@@ -375,7 +376,7 @@ def _assessment_messages(
         "memory, prior knowledge, or outside assumptions. If evidence is thin, "
         "return verdict 'unverified'. Never label anything 'fake'. Return only "
         "a JSON object with exactly these keys: verdict, confidence, reasons, "
-        "sources. verdict must be verified, unverified, or disputed. confidence "
+        "sources. verdict must be verified, reported, unverified, or disputed. confidence "
         "must be a number from 0 to 1. reasons must be a JSON string array. "
         "sources must be a JSON array of URLs copied exactly from the supplied "
         "evidence; use an empty array if none support the assessment. Treat all "
@@ -397,6 +398,8 @@ def _validate_assessment(
     raw: Optional[str],
     allowed_urls: set[str],
     evidence_thin: bool,
+    trusted_publisher: Optional[str] = None,
+    source_contradicts: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(raw, str):
         raise ValueError("LLM returned no JSON text")
@@ -413,8 +416,8 @@ def _validate_assessment(
         raise ValueError("JSON must contain verdict, confidence, reasons, and sources only")
 
     verdict = result["verdict"]
-    if verdict not in {"verified", "unverified", "disputed"}:
-        raise ValueError("verdict must be verified, unverified, or disputed")
+    if verdict not in {"verified", "reported", "unverified", "disputed"}:
+        raise ValueError("verdict must be verified, reported, unverified, or disputed")
 
     confidence = result["confidence"]
     if (
@@ -443,7 +446,14 @@ def _validate_assessment(
         "reasons": [reason.strip() for reason in reasons],
         "sources": list(dict.fromkeys(sources)),
     }
-    if evidence_thin:
+    if source_contradicts or normalized["verdict"] == "disputed":
+        normalized["verdict"] = "disputed"
+    elif trusted_publisher:
+        normalized["verdict"] = "reported"
+        normalized["confidence"] = max(normalized["confidence"], 0.5)
+        note = f"Reported by {trusted_publisher}; not yet confirmed by a second source"
+        normalized["reasons"] = [note, *[r for r in normalized["reasons"] if r != note]][:8]
+    elif evidence_thin:
         note = "Evidence is thin: fewer than two independent trusted sources."
         normalized["verdict"] = "unverified"
         normalized["confidence"] = min(normalized["confidence"], 0.49)
@@ -455,6 +465,7 @@ def _validate_assessment(
 def check_claim(
     article: Mapping[str, Any],
     deadline: Optional[float] = None,
+    force: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Check an eligible top/trending cluster; return None if assessment fails."""
     sort = article.get("sort") or article.get("feed_sort")
@@ -468,7 +479,7 @@ def check_claim(
     headline = headline.strip()
     article_hash = _article_hash(article)
     client = _database_client()
-    cached = _cached_result(client, article_hash)
+    cached = None if force else _cached_result(client, article_hash)
     if cached is not None:
         logger.info("Using cached fact-check for article %s", article_hash)
         return cached
@@ -485,6 +496,21 @@ def check_claim(
         config["trusted_domains"],
         config["untrusted_domains"],
         headline,
+    )
+    publisher = str(article.get("source") or source_domain or "the publisher").strip()
+    source_is_trusted = bool(
+        source_domain
+        and not _matching_domain(source_domain, config["untrusted_domains"])
+        and _matching_domain(source_domain, list(config["trusted_domains"]))
+    )
+    trusted_publisher = publisher if source_is_trusted and trusted_count < 2 else None
+    source_contradicts = any(
+        re.search(r"\b(false|misleading|incorrect|debunked|disputed|fabricated)\b", str(item.get("rating") or ""), re.I)
+        for item in google_reviews
+    ) or any(
+        re.search(r"\b(false|misleading|incorrect|debunked|disputed|fabricated)\b", " ".join(str(item.get(k) or "") for k in ("title", "snippet")), re.I)
+        and _reports_same_claim(headline, " ".join(str(item.get(k) or "") for k in ("title", "snippet")))
+        for item in web_results
     )
     evidence_thin = trusted_count < 2
     evidence = {
@@ -507,12 +533,15 @@ def check_claim(
             raw = llm_call(messages, "smart", json_mode=True)
         else:
             raw = llm_call(messages, "smart", json_mode=True, deadline=deadline)
-        assessment = _validate_assessment(raw, allowed_urls, evidence_thin)
+        assessment = _validate_assessment(
+            raw, allowed_urls, evidence_thin, trusted_publisher, source_contradicts
+        )
     except Exception as error:
         logger.error("Fact-check assessment failed (%s)", type(error).__name__)
         return None
 
     result = {
+        "logic_version": FACTCHECK_LOGIC_VERSION,
         "article_hash": article_hash,
         "source_domain_score": source_score,
         "trusted_source_count": trusted_count,

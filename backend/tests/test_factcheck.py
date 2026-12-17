@@ -1,3 +1,4 @@
+import test_safety
 import hashlib
 import json
 import unittest
@@ -35,6 +36,46 @@ class FactcheckTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "unverified")
         self.assertEqual(result["confidence"], 0.49)
 
+    def test_trusted_publisher_without_second_source_is_reported_with_confidence_floor(self):
+        output = json.dumps({
+            "verdict": "unverified",
+            "confidence": 0.2,
+            "reasons": ["No second source was found."],
+            "sources": [],
+        })
+        result = factcheck._validate_assessment(
+            output, set(), evidence_thin=True, trusted_publisher="Reuters"
+        )
+        self.assertEqual(result["verdict"], "reported")
+        self.assertEqual(result["confidence"], 0.5)
+        self.assertEqual(
+            result["reasons"][0],
+            "Reported by Reuters; not yet confirmed by a second source",
+        )
+
+    def test_contradicting_source_keeps_disputed_verdict_for_trusted_publisher(self):
+        output = json.dumps({
+            "verdict": "reported",
+            "confidence": 0.7,
+            "reasons": ["A source reports the claim."],
+            "sources": [],
+        })
+        result = factcheck._validate_assessment(
+            output, set(), evidence_thin=True, trusted_publisher="Reuters",
+            source_contradicts=True,
+        )
+        self.assertEqual(result["verdict"], "disputed")
+
+    def test_two_independent_trusted_sources_can_be_verified(self):
+        output = json.dumps({
+            "verdict": "verified", "confidence": 0.8,
+            "reasons": ["Two trusted sources report the claim."], "sources": [],
+        })
+        result = factcheck._validate_assessment(
+            output, set(), evidence_thin=False, trusted_publisher=None
+        )
+        self.assertEqual(result["verdict"], "verified")
+
     def test_validation_rejects_sources_not_in_evidence(self):
         output = json.dumps({
             "verdict": "disputed",
@@ -44,6 +85,15 @@ class FactcheckTests(unittest.TestCase):
         })
         with self.assertRaises(ValueError):
             factcheck._validate_assessment(output, set(), evidence_thin=False)
+
+    def test_reported_is_an_allowed_assessment_verdict(self):
+        output = json.dumps({
+            "verdict": "reported", "confidence": 0.5,
+            "reasons": ["Reported by Reuters; not yet confirmed by a second source"],
+            "sources": [],
+        })
+        result = factcheck._validate_assessment(output, set(), evidence_thin=False)
+        self.assertEqual(result["verdict"], "reported")
 
     def test_only_top_or_trending_clusters_trigger_a_check(self):
         article = {"title": "Headline", "url": "https://example.com/story", "sort": "latest"}

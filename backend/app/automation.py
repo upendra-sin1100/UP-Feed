@@ -22,13 +22,17 @@ PIPELINE_RUNS_TABLE = "upfeed_pipeline_runs"
 DEFAULT_TIME_BUDGET_SECONDS = 120
 MAX_TIME_BUDGET_SECONDS = 300
 DEFAULT_INGEST_LIMIT = 25
-DEFAULT_CLASSIFY_LIMIT = 10
+DEFAULT_CLASSIFY_LIMIT = 4
 DEFAULT_FACTCHECK_LIMIT = 2
+DEFAULT_REPAIR_LIMIT = 3
 MAX_INGEST_LIMIT = 100
 MAX_CLASSIFY_LIMIT = 50
 MAX_FACTCHECK_LIMIT = 10
+MAX_REPAIR_LIMIT = 25
 FACTCHECK_LOOKBACK_HOURS = 24
 FACTCHECK_SCAN_LIMIT = 200
+REPAIR_LIMIT = 3
+REPAIR_SCAN_LIMIT = 100
 
 
 class RunSettings(TypedDict):
@@ -36,6 +40,7 @@ class RunSettings(TypedDict):
     ingest_limit: int
     classify_limit: int
     factcheck_limit: int
+    repair_limit: int
     categories: Optional[list[str]]
 
 
@@ -54,6 +59,13 @@ def _bounded_setting(name: str, default: int, maximum: int) -> int:
 
 def _run_settings() -> RunSettings:
     categories = os.getenv("CRON_INGEST_CATEGORIES", "").strip()
+    repair_value = os.getenv("CRON_REPAIR_LIMIT")
+    try:
+        repair_limit = DEFAULT_REPAIR_LIMIT if repair_value is None or not repair_value.strip() else int(repair_value)
+    except ValueError as error:
+        raise HTTPException(503, "Invalid server setting: CRON_REPAIR_LIMIT") from error
+    if repair_limit < 1:
+        raise HTTPException(503, "CRON_REPAIR_LIMIT must be at least 1")
     return {
         "time_budget": _bounded_setting(
             "CRON_TIME_BUDGET_SECONDS",
@@ -69,6 +81,7 @@ def _run_settings() -> RunSettings:
         "factcheck_limit": _bounded_setting(
             "CRON_FACTCHECK_LIMIT", DEFAULT_FACTCHECK_LIMIT, MAX_FACTCHECK_LIMIT
         ),
+        "repair_limit": min(repair_limit, MAX_REPAIR_LIMIT),
         "categories": (
             [category.strip() for category in categories.split(",") if category.strip()]
             if categories
@@ -173,6 +186,93 @@ def _run_stage(
         return fallback
     finally:
         gc.collect()
+
+
+def _repair_existing_articles(
+    client: Any,
+    deadline: float,
+    limit: int = REPAIR_LIMIT,
+) -> dict[str, int]:
+    """Repair a small set of incomplete articles and pre-version fact checks."""
+    from .classify import CLASSIFICATION_LOGIC_VERSION, classify_article
+    from .factcheck import CACHE_TABLE, FACTCHECK_LOGIC_VERSION, check_claim
+    from .ingest import TABLE_NAME, _clean_image_url, _fetch_og_image
+    from .publishers import canonical_article_url, rss_image_map
+
+    rows = (
+        client.table(TABLE_NAME)
+        .select("id,title,url,source,image_url,summary_2_lines,text,cluster_id,category,tags,classification_version")
+        .order("created_at", desc=True)
+        .limit(REPAIR_SCAN_LIMIT)
+        .execute()
+        .data
+    )
+    cache_rows = (
+        client.table(CACHE_TABLE)
+        .select("article_hash,result")
+        .limit(REPAIR_SCAN_LIMIT)
+        .execute()
+        .data
+    )
+    old_verdicts = {
+        row.get("article_hash"): row.get("result") or {}
+        for row in cache_rows
+        if isinstance(row, dict)
+        and isinstance(row.get("result"), dict)
+        and row["result"].get("verdict") in {"verified", "reported", "unverified", "disputed"}
+        and row["result"].get("logic_version") != FACTCHECK_LOGIC_VERSION
+    }
+
+    candidates = []
+    for row in rows:
+        article_id = row.get("id")
+        needs_image = not row.get("image_url")
+        needs_summary = row.get("summary_2_lines") is None
+        tags = row.get("tags") if isinstance(row.get("tags"), list) else []
+        title = str(row.get("title") or "").strip().casefold()
+        has_title_prefix_tag = len(tags) == 1 and bool(str(tags[0]).strip()) and title.startswith(str(tags[0]).strip().casefold())
+        needs_classification = row.get("classification_version") != CLASSIFICATION_LOGIC_VERSION
+        needs_factcheck = article_id in old_verdicts
+        if needs_image or needs_summary or needs_classification or has_title_prefix_tag or needs_factcheck:
+            candidates.append((row, needs_image, needs_summary, needs_classification, has_title_prefix_tag, needs_factcheck))
+    result = {"selected": 0, "images_filled": 0, "classified": 0, "factchecks": 0, "failed": 0}
+    rss_images = rss_image_map({row.get("category") for row, *_ in candidates if row.get("category")}) if any(item[1] for item in candidates) else {}
+    blocked_domains: set[str] = set()
+
+    for row, needs_image, needs_summary, needs_classification, has_title_prefix_tag, needs_factcheck in candidates[:limit]:
+        if time.monotonic() >= deadline:
+            break
+        result["selected"] += 1
+        article_id = row.get("id")
+        if needs_image:
+            image = _clean_image_url(row.get("image_url"), row.get("url"))
+            if not image:
+                image = _clean_image_url(rss_images.get(canonical_article_url(row.get("url"))))
+            if not image and isinstance(row.get("url"), str):
+                image = _fetch_og_image(row["url"], deadline, blocked_domains)
+            if image:
+                client.table(TABLE_NAME).update({"image_url": image}).eq("id", article_id).execute()
+                result["images_filled"] += 1
+
+        if needs_summary or needs_classification or has_title_prefix_tag:
+            classified = classify_article(row, deadline=deadline)
+            if classified:
+                if has_title_prefix_tag:
+                    classified["tags"] = []
+                client.table(TABLE_NAME).update(classified).eq("id", article_id).execute()
+                result["classified"] += 1
+            else:
+                result["failed"] += 1
+
+        if needs_factcheck and row.get("cluster_id"):
+            article = dict(row)
+            article["sort"] = "top"
+            checked = check_claim(article, deadline=deadline, force=True)
+            if checked is None:
+                result["failed"] += 1
+            elif checked.get("status") != "skipped":
+                result["factchecks"] += 1
+    return result
 
 
 @router.post("/run")
@@ -312,6 +412,19 @@ def run_pipeline(x_cron_token: Optional[str] = Header(default=None, alias="X-Cro
         else:
             stopped_early = True
             summary["push"] = {"status": "skipped", "reason": "time_budget_exhausted"}
+
+        if not _budget_nearly_used(deadline, safety_margin):
+            _run_stage(
+                summary,
+                "repair",
+                lambda: _repair_existing_articles(
+                    _database_client(), deadline, limit=settings["repair_limit"]
+                ),
+                {"selected": 0, "images_filled": 0, "classified": 0, "factchecks": 0, "failed": 0},
+            )
+        else:
+            stopped_early = True
+            summary["repair"] = {"skipped": "time budget exhausted"}
 
         summary["elapsed_seconds"] = round(_now() - started, 2)
         summary["time_budget_exhausted"] = stopped_early or _budget_nearly_used(deadline, safety_margin)

@@ -1,11 +1,31 @@
+import test_safety
 import json
 import unittest
 from unittest.mock import patch
-from app.publishers import parse_feed
+from app.publishers import parse_feed, rss_image_map
 from app.reader import _read, extract_page, validate_url
 
 
 class ReaderTests(unittest.TestCase):
+    def test_rss_image_map_matches_urls_without_query_or_fragment(self):
+        with patch("app.publishers.fetch_publisher_feeds", return_value=[
+            {
+                "url": "https://www.bbc.com/news/story?campaign=feed#details",
+                "image_url": "https://cdn.bbc.example/image.jpg",
+            },
+            {
+                "url": "https://www.bbc.com/news/other",
+                "image_url": "http://cdn.bbc.example/insecure.jpg",
+            },
+        ]) as fetch:
+            images = rss_image_map({"world"})
+
+        fetch.assert_called_once_with("world")
+        self.assertEqual(
+            images,
+            {"https://www.bbc.com/news/story": "https://cdn.bbc.example/image.jpg"},
+        )
+
     def test_article_bodies_are_not_retained_in_a_global_cache(self):
         with patch('app.reader.fetch_page', return_value=(
             'https://publisher.org/story',

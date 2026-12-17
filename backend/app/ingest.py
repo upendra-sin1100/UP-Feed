@@ -147,10 +147,48 @@ def _clean_image_url(value: Any, base_url: Optional[str] = None) -> Optional[str
     candidate = value.strip()
     if base_url:
         candidate = urljoin(base_url, candidate)
-    return candidate if _is_http_url(candidate) else None
+    return candidate if _is_http_url(candidate) and urlsplit(candidate).scheme == "https" else None
 
 
-def _fetch_og_image(url: str, deadline: Optional[float] = None) -> Optional[str]:
+def _rss_image(raw: Mapping[str, Any], base_url: str) -> Optional[str]:
+    candidates: list[tuple[int, str]] = []
+    for key in ("media_thumbnail", "media:thumbnail", "media_content", "media:content", "enclosures", "enclosure"):
+        values = raw.get(key) or []
+        if isinstance(values, Mapping):
+            values = [values]
+        elif isinstance(values, str):
+            values = [{"url": values}]
+        for item in values:
+            if not isinstance(item, Mapping):
+                continue
+            url = item.get("url") or item.get("href")
+            typ = str(item.get("type") or item.get("medium") or "").lower()
+            if key.startswith("enclosure") and not typ.startswith("image/"):
+                continue
+            cleaned = _clean_image_url(url, base_url)
+            if cleaned:
+                try:
+                    width = int(item.get("width") or 0)
+                    height = int(item.get("height") or 0)
+                    size = width * height if height else width
+                except (TypeError, ValueError):
+                    size = 0
+                candidates.append((size, cleaned))
+    desc = raw.get("description") or ""
+    soup = BeautifulSoup(desc, "html.parser")
+    img = soup.find("img")
+    if img and img.get("src"):
+        cleaned = _clean_image_url(img["src"], base_url)
+        if cleaned:
+            candidates.append((0, cleaned))
+    return max(candidates, default=(0, None), key=lambda item: item[0])[1]
+
+
+def _fetch_og_image(
+    url: str,
+    deadline: Optional[float] = None,
+    blocked_domains: Optional[set[str]] = None,
+) -> Optional[str]:
     """Fetch og:image (or twitter:image) from the article page when feed media is missing."""
     timeout = 4.0
     if deadline is not None:
@@ -158,6 +196,12 @@ def _fetch_og_image(url: str, deadline: Optional[float] = None) -> Optional[str]
         if remaining <= 0.2:
             return None
         timeout = min(timeout, remaining)
+    try:
+        domain = (urlsplit(url).hostname or "").casefold().removeprefix("www.")
+    except ValueError:
+        return None
+    if blocked_domains is not None and domain in blocked_domains:
+        return None
     try:
         validate_url(url)
         response = requests.get(
@@ -185,6 +229,11 @@ def _fetch_og_image(url: str, deadline: Optional[float] = None) -> Optional[str]
                 cleaned = _clean_image_url(tag["content"], base_url=response.url or url)
                 if cleaned:
                     return cleaned
+    except requests.HTTPError as error:
+        response = error.response
+        if blocked_domains is not None and response is not None and response.status_code == 403 and domain:
+            blocked_domains.add(domain)
+        return None
     except Exception:
         return None
     return None
@@ -222,11 +271,17 @@ def _metadata(article: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     url = url.strip()
     if not _is_http_url(url):
         return None
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").casefold().removeprefix("www.")
+    path = parsed.path.casefold()
+    if host == "theguardian.com" or host.endswith(".theguardian.com"):
+        if "/thefilter/" in path or "/thefilter-us/" in path:
+            return None
     return {
         "id": hashlib.sha256(url.encode("utf-8")).hexdigest(),
         "title": title.strip(),
         "url": url,
-        "image_url": _clean_image_url(article.get("image_url"), base_url=url),
+        "image_url": _clean_image_url(article.get("image_url"), base_url=url) or _rss_image(article, url),
         "source": str(article.get("source") or "Unknown").strip(),
         "published_at": _parse_published_at(article.get("published_at")),
         "text": "",
@@ -378,6 +433,9 @@ def ingest_articles(
             source_by_url.setdefault(source_url.strip(), {
                 "description": raw.get("description"),
                 "image_url": raw.get("image_url"),
+                "media_thumbnail": raw.get("media_thumbnail") or raw.get("media:thumbnail"),
+                "media_content": raw.get("media_content") or raw.get("media:content"),
+                "enclosures": raw.get("enclosures") or raw.get("enclosure"),
             })
     del raw_articles, unique_metadata, existing, selected_urls
 
@@ -394,7 +452,7 @@ def ingest_articles(
         ready_articles.append(article)
     del source_by_url
 
-    missing_images = [a for a in ready_articles if not a.get("image_url")]
+    missing_images = [a for a in ready_articles if not a.get("image_url")][:5]
     if missing_images and (deadline is None or time.monotonic() < deadline):
         with ThreadPoolExecutor(max_workers=3) as executor:
             futures = {

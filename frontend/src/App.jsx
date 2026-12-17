@@ -490,7 +490,7 @@ export default function App() {
         }
         const byUrl = {}
         for (const article of result.data || []) {
-          if (!article.url || !['verified', 'unverified', 'disputed'].includes(article.verdict)) continue
+          if (!article.url || !['verified', 'reported', 'unverified', 'disputed'].includes(article.verdict)) continue
           byUrl[article.url] = {
             verdict: article.verdict,
             confidence: article.confidence,
@@ -1327,6 +1327,7 @@ function isHttpUrl(value) {
 function VerdictBadge({ verdict, onClick, expanded = false }) {
   const labels = {
     verified: 'Verified',
+    reported: 'Reported',
     unverified: 'Unverified',
     disputed: 'Disputed',
   }

@@ -6,9 +6,9 @@ app_port: 7860
 
 # Up Feed API
 
-This Docker Space runs the Up Feed FastAPI backend. It downloads the
-`all-MiniLM-L6-v2` embedding model while building the image and runs the API on
-port 7860 as a non-root user.
+This Docker image runs the Up Feed FastAPI backend on port 7860 as a non-root
+user. Headline similarity uses deterministic 384-dimensional NumPy hashing
+vectors; no model is downloaded and no PyTorch runtime is installed.
 
 ## Space variables and secrets
 
@@ -42,6 +42,7 @@ non-sensitive configuration.
 | `VAPID_SUBJECT` | Variable; push notification contact URI |
 | `DATABASE_URL` | Secret; optional PostgreSQL connection string |
 | `CORS_ALLOWED_ORIGINS` | Variable; comma-separated frontend origins |
+| `ARTICLE_SIMILARITY_THRESHOLD` | Optional variable; defaults to `0.72` |
 
 Set `CORS_ALLOWED_ORIGINS` to the frontend origins that need API access, for
 example `https://up-feed.vercel.app,http://localhost:5173`. The production
@@ -52,8 +53,22 @@ origin is included in the default list.
 
 Add a GitHub Actions **secret** named `HF_TOKEN` with write access to the Space,
 and a repository **variable** named `HF_SPACE` containing
-`username/space-name`. The workflow deploys `backend/` to that Space on pushes
-to `main` that change files in `backend/`.
+`username/space-name`. The Hugging Face workflow is manual-only; it does not
+deploy when code is pushed.
+
+## Reset embeddings from the previous model
+
+Pause scheduled/manual ingestion, then run
+[`migrations/014_hashing_embeddings_reset.sql`](migrations/014_hashing_embeddings_reset.sql)
+in the Supabase SQL editor before deploying the hashing-vector backend. It
+makes the embedding column nullable, clears only the old embedding values, and
+makes the cluster RPC ignore null embeddings. It does not delete articles,
+clusters, saved stories, or other data. Deploy the new backend and then resume
+ingestion. The migration is safe to rerun. Migrations 001–013 do not need to be
+rerun if they have already been applied.
+
+No environment changes are required. `ARTICLE_SIMILARITY_THRESHOLD` is
+optional; the default is tuned for the added headline-pair tests.
 
 ## URLs to update after deployment
 

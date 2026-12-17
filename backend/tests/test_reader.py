@@ -1,11 +1,41 @@
+import test_safety
 import json
 import unittest
 from unittest.mock import patch
-from app.publishers import parse_feed
-from app.reader import extract_page, validate_url
+from app.publishers import parse_feed, rss_image_map
+from app.reader import _read, extract_page, validate_url
 
 
 class ReaderTests(unittest.TestCase):
+    def test_rss_image_map_matches_urls_without_query_or_fragment(self):
+        with patch("app.publishers.fetch_publisher_feeds", return_value=[
+            {
+                "url": "https://www.bbc.com/news/story?campaign=feed#details",
+                "image_url": "https://cdn.bbc.example/image.jpg",
+            },
+            {
+                "url": "https://www.bbc.com/news/other",
+                "image_url": "http://cdn.bbc.example/insecure.jpg",
+            },
+        ]) as fetch:
+            images = rss_image_map({"world"})
+
+        fetch.assert_called_once_with("world")
+        self.assertEqual(
+            images,
+            {"https://www.bbc.com/news/story": "https://cdn.bbc.example/image.jpg"},
+        )
+
+    def test_article_bodies_are_not_retained_in_a_global_cache(self):
+        with patch('app.reader.fetch_page', return_value=(
+            'https://publisher.org/story',
+            b'<title>Story</title>',
+        )) as fetch, patch('app.reader.extract_page', return_value={'full_text': 'Story'}):
+            _read('https://publisher.org/story', 1)
+            _read('https://publisher.org/story', 1)
+
+        self.assertEqual(fetch.call_count, 2)
+
     def test_rss_uses_direct_link_largest_image_and_plain_description(self):
         xml = b'''<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Publisher</title><item>
         <title>Story</title><link>https://publisher.org/story</link>

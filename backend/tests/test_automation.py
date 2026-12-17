@@ -1,3 +1,4 @@
+import test_safety
 import os
 import unittest
 from unittest.mock import patch
@@ -51,12 +52,37 @@ class ArticlesClient:
 
 
 class AutomationTests(unittest.TestCase):
+    def test_repair_limit_defaults_to_three_and_is_capped_at_25(self):
+        with patch.dict(os.environ, {}, clear=True):
+            settings = automation._run_settings()
+            self.assertEqual(settings["repair_limit"], 3)
+            self.assertEqual(settings["classify_limit"], 4)
+        with patch.dict(os.environ, {"CRON_REPAIR_LIMIT": "40"}, clear=True):
+            self.assertEqual(automation._run_settings()["repair_limit"], 25)
+
+    def test_run_stage_collects_garbage_after_returning_its_result(self):
+        summary = {}
+        result = {"finished": True}
+
+        with patch.object(automation.gc, "collect") as collect:
+            returned = automation._run_stage(
+                summary,
+                "sample",
+                lambda: result,
+                {},
+            )
+
+        self.assertIs(returned, result)
+        self.assertEqual(summary["sample"], result)
+        collect.assert_called_once_with()
+
     def test_run_endpoint_checks_secret_then_runs_bounded_stages(self):
         settings = {
             "time_budget": 60,
             "ingest_limit": 25,
             "classify_limit": 10,
             "factcheck_limit": 2,
+            "repair_limit": 3,
             "categories": ["world"],
         }
         events = []
@@ -90,6 +116,10 @@ class AutomationTests(unittest.TestCase):
                     events.append(("factcheck", article["sort"]))
                     or {"verdict": "verified"}
                 )), \
+                patch.object(automation, "_repair_existing_articles", side_effect=lambda *args, **kwargs: (
+                    events.append(("repair", None))
+                    or {"selected": 0, "images_filled": 0, "classified": 0, "factchecks": 0, "failed": 0}
+                )), \
                 patch("app.push.send_new_article_notifications", side_effect=lambda ids, **kwargs: (
                     events.append(("push", ids))
                     or {"status": "complete", "sent": 1}
@@ -110,11 +140,66 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(summary["push"]["sent"], 1)
         self.assertEqual(
             [event[0] for event in events],
-            ["ingest", "classify", "select_factcheck", "factcheck", "push"],
+            ["ingest", "classify", "select_factcheck", "factcheck", "push", "repair"],
         )
         self.assertEqual(events[0][1]["max_articles"], 25)
         self.assertEqual(events[1][1]["max_articles"], 10)
-        self.assertEqual(events[-1][1], ["new-article-hash"])
+        self.assertEqual(next(event[1] for event in events if event[0] == "push"), ["new-article-hash"])
+
+    def test_repair_fills_image_classifies_and_rechecks_old_verdict_within_limit(self):
+        class Query:
+            def __init__(self, db, table):
+                self.db, self.table_name, self.payload, self.row_id = db, table, None, None
+            def select(self, *_args): return self
+            def order(self, *_args, **_kwargs): return self
+            def limit(self, *_args): return self
+            def update(self, payload): self.payload = payload; return self
+            def eq(self, _field, value): self.row_id = value; return self
+            def execute(self):
+                if self.payload is not None:
+                    row = next(r for r in self.db.data[self.table_name] if r.get("id") == self.row_id)
+                    row.update(self.payload)
+                    self.db.updates.append((self.table_name, self.row_id, self.payload))
+                    return type("Resp", (), {"data": [row]})()
+                return type("Resp", (), {"data": self.db.data[self.table_name]})()
+        class Client:
+            def __init__(self):
+                self.updates = []
+                self.data = {
+                    "upfeed_articles": [{
+                        "id": "a" * 64, "title": "A report", "url": "https://reuters.com/a",
+                        "source": "Reuters", "image_url": None, "summary_2_lines": None,
+                        "text": "Report text", "cluster_id": "cluster", "category": "world",
+                        "tags": ["A report"],
+                    }],
+                    "upfeed_factchecks": [{
+                        "article_hash": "a" * 64,
+                        "result": {"verdict": "unverified", "confidence": 0.1},
+                    }],
+                }
+            def table(self, name): return Query(self, name)
+        client = Client()
+        with patch("app.publishers.rss_image_map", return_value={
+                    "https://reuters.com/a": "https://cdn.example/rss-image.jpg"
+                }) as rss_map, \
+                patch("app.ingest._fetch_og_image", return_value="https://cdn.example/image.jpg") as og, \
+                patch("app.classify.classify_article", return_value={"category": "world", "summary_2_lines": "One.\nTwo.", "tags": ["report"], "classification_version": 1}) as classify, \
+                patch("app.factcheck.check_claim", return_value={"verdict": "verified"}) as check:
+            result = automation._repair_existing_articles(client, deadline=10**12, limit=1)
+
+        self.assertEqual(result, {"selected": 1, "images_filled": 1, "classified": 1, "factchecks": 1, "failed": 0})
+        rss_map.assert_called_once_with({"world"})
+        og.assert_not_called()
+        classify.assert_called_once()
+        check.assert_called_once()
+        self.assertTrue(check.call_args.kwargs["force"])
+        self.assertEqual(len(client.updates), 2)
+        self.assertEqual(client.data["upfeed_articles"][0]["image_url"], "https://cdn.example/rss-image.jpg")
+        self.assertEqual(client.data["upfeed_articles"][0]["tags"], [])
+        self.assertEqual(
+            client.data["upfeed_articles"][0]["classification_version"],
+            1,
+        )
 
     def test_unconfigured_secret_disables_run_endpoint(self):
         with patch.dict(os.environ, {"CRON_SECRET": ""}), self.assertRaises(HTTPException) as error:
@@ -146,7 +231,7 @@ class AutomationTests(unittest.TestCase):
             "upfeed_factchecks": [{
                 "article_hash": article_hash,
                 "result": {
-                    "verdict": "disputed",
+                    "verdict": "reported",
                     "confidence": 0.8,
                     "reasons": ["Reports conflict."],
                     "sources": ["https://example.com/fact-check"],
@@ -163,7 +248,7 @@ class AutomationTests(unittest.TestCase):
         article = response.json()["data"][0]
         self.assertEqual(article["summary"], "First line.\nSecond line.")
         self.assertEqual(article["tags"], ["news"])
-        self.assertEqual(article["verdict"], "disputed")
+        self.assertEqual(article["verdict"], "reported")
         self.assertEqual(article["reasons"], ["Reports conflict."])
         self.assertEqual(article["sources"], ["https://example.com/fact-check"])
         self.assertIsNone(response.json()["data"][1]["verdict"])
@@ -238,6 +323,7 @@ class AutomationTests(unittest.TestCase):
             "ingest_limit": 25,
             "classify_limit": 10,
             "factcheck_limit": 2,
+            "repair_limit": 3,
             "categories": ["world"],
         }
         client = TestClient(app)

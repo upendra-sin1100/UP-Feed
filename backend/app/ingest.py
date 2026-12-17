@@ -1,12 +1,16 @@
 """Fetch, deduplicate, cluster, and store publisher news articles."""
 import hashlib
 import logging
+import math
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from itertools import chain
 from pathlib import Path
 import time
 from typing import Any, Mapping, Optional, Sequence
+import unicodedata
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
@@ -25,12 +29,26 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 logger = logging.getLogger(__name__)
 
 TABLE_NAME = "upfeed_articles"
-EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 EMBEDDING_DIMENSION = 384
-SIMILARITY_THRESHOLD = 0.84
-DB_BATCH_SIZE = 100
+ENCODING_BATCH_SIZE = 25
+DB_MATCH_BATCH_SIZE = 25
+DB_BATCH_SIZE = 25
 
-_embedding_model: Any = None
+
+def _configured_similarity_threshold() -> float:
+    value = os.getenv("ARTICLE_SIMILARITY_THRESHOLD", "0.72")
+    try:
+        threshold = float(value)
+    except ValueError as error:
+        raise RuntimeError(
+            "ARTICLE_SIMILARITY_THRESHOLD must be a number from 0 to 1."
+        ) from error
+    if not math.isfinite(threshold) or not 0 <= threshold <= 1:
+        raise RuntimeError("ARTICLE_SIMILARITY_THRESHOLD must be a number from 0 to 1.")
+    return threshold
+
+
+SIMILARITY_THRESHOLD = _configured_similarity_threshold()
 
 
 def _database_client() -> Client:
@@ -129,10 +147,48 @@ def _clean_image_url(value: Any, base_url: Optional[str] = None) -> Optional[str
     candidate = value.strip()
     if base_url:
         candidate = urljoin(base_url, candidate)
-    return candidate if _is_http_url(candidate) else None
+    return candidate if _is_http_url(candidate) and urlsplit(candidate).scheme == "https" else None
 
 
-def _fetch_og_image(url: str, deadline: Optional[float] = None) -> Optional[str]:
+def _rss_image(raw: Mapping[str, Any], base_url: str) -> Optional[str]:
+    candidates: list[tuple[int, str]] = []
+    for key in ("media_thumbnail", "media:thumbnail", "media_content", "media:content", "enclosures", "enclosure"):
+        values = raw.get(key) or []
+        if isinstance(values, Mapping):
+            values = [values]
+        elif isinstance(values, str):
+            values = [{"url": values}]
+        for item in values:
+            if not isinstance(item, Mapping):
+                continue
+            url = item.get("url") or item.get("href")
+            typ = str(item.get("type") or item.get("medium") or "").lower()
+            if key.startswith("enclosure") and not typ.startswith("image/"):
+                continue
+            cleaned = _clean_image_url(url, base_url)
+            if cleaned:
+                try:
+                    width = int(item.get("width") or 0)
+                    height = int(item.get("height") or 0)
+                    size = width * height if height else width
+                except (TypeError, ValueError):
+                    size = 0
+                candidates.append((size, cleaned))
+    desc = raw.get("description") or ""
+    soup = BeautifulSoup(desc, "html.parser")
+    img = soup.find("img")
+    if img and img.get("src"):
+        cleaned = _clean_image_url(img["src"], base_url)
+        if cleaned:
+            candidates.append((0, cleaned))
+    return max(candidates, default=(0, None), key=lambda item: item[0])[1]
+
+
+def _fetch_og_image(
+    url: str,
+    deadline: Optional[float] = None,
+    blocked_domains: Optional[set[str]] = None,
+) -> Optional[str]:
     """Fetch og:image (or twitter:image) from the article page when feed media is missing."""
     timeout = 4.0
     if deadline is not None:
@@ -140,6 +196,12 @@ def _fetch_og_image(url: str, deadline: Optional[float] = None) -> Optional[str]
         if remaining <= 0.2:
             return None
         timeout = min(timeout, remaining)
+    try:
+        domain = (urlsplit(url).hostname or "").casefold().removeprefix("www.")
+    except ValueError:
+        return None
+    if blocked_domains is not None and domain in blocked_domains:
+        return None
     try:
         validate_url(url)
         response = requests.get(
@@ -167,6 +229,11 @@ def _fetch_og_image(url: str, deadline: Optional[float] = None) -> Optional[str]
                 cleaned = _clean_image_url(tag["content"], base_url=response.url or url)
                 if cleaned:
                     return cleaned
+    except requests.HTTPError as error:
+        response = error.response
+        if blocked_domains is not None and response is not None and response.status_code == 403 and domain:
+            blocked_domains.add(domain)
+        return None
     except Exception:
         return None
     return None
@@ -204,11 +271,17 @@ def _metadata(article: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     url = url.strip()
     if not _is_http_url(url):
         return None
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").casefold().removeprefix("www.")
+    path = parsed.path.casefold()
+    if host == "theguardian.com" or host.endswith(".theguardian.com"):
+        if "/thefilter/" in path or "/thefilter-us/" in path:
+            return None
     return {
         "id": hashlib.sha256(url.encode("utf-8")).hexdigest(),
         "title": title.strip(),
         "url": url,
-        "image_url": _clean_image_url(article.get("image_url"), base_url=url),
+        "image_url": _clean_image_url(article.get("image_url"), base_url=url) or _rss_image(article, url),
         "source": str(article.get("source") or "Unknown").strip(),
         "published_at": _parse_published_at(article.get("published_at")),
         "text": "",
@@ -229,28 +302,24 @@ def _existing_ids(client: Client, article_ids: Sequence[str]) -> set[str]:
     return found
 
 
-def _get_embedding_model() -> Any:
-    global _embedding_model
-    if _embedding_model is None:
-        from sentence_transformers import SentenceTransformer
-
-        _embedding_model = SentenceTransformer(EMBEDDING_MODEL_NAME)
-    return _embedding_model
-
-
 def _encode_titles(titles: Sequence[str]) -> np.ndarray:
-    vectors = _get_embedding_model().encode(
-        list(titles),
-        convert_to_numpy=True,
-        normalize_embeddings=True,
-        show_progress_bar=False,
-    )
-    embeddings = np.asarray(vectors, dtype=np.float32)
-    if embeddings.shape != (len(titles), EMBEDDING_DIMENSION):
-        raise ValueError(
-            f"Embedding model returned shape {embeddings.shape}; expected "
-            f"({len(titles)}, {EMBEDDING_DIMENSION})."
-        )
+    embeddings = np.zeros((len(titles), EMBEDDING_DIMENSION), dtype=np.float32)
+    for batch_start in range(0, len(titles), ENCODING_BATCH_SIZE):
+        batch_end = min(batch_start + ENCODING_BATCH_SIZE, len(titles))
+        for row_index in range(batch_start, batch_end):
+            normalized = unicodedata.normalize("NFKC", titles[row_index]).casefold()
+            words = re.findall(r"\w+", normalized, flags=re.UNICODE)
+            vector = embeddings[row_index]
+            for feature in chain(
+                (f"u:{word}" for word in words),
+                (f"b:{first} {second}" for first, second in zip(words, words[1:])),
+            ):
+                digest = hashlib.blake2b(feature.encode("utf-8"), digest_size=8).digest()
+                index = int.from_bytes(digest[:4], "little") % EMBEDDING_DIMENSION
+                vector[index] += 1.0 if digest[4] & 1 else -1.0
+            norm = float(np.linalg.norm(vector))
+            if norm:
+                vector /= norm
     return embeddings
 
 
@@ -259,24 +328,27 @@ def _vector_literal(vector: np.ndarray) -> str:
 
 
 def _database_matches(client: Client, embeddings: np.ndarray) -> dict[int, tuple[str, float]]:
-    query = [
-        {"index": index, "embedding": _vector_literal(vector)}
-        for index, vector in enumerate(embeddings)
-    ]
-    response = client.rpc(
-        "match_upfeed_article_clusters",
-        {
-            "query_embeddings": query,
-            "similarity_threshold": SIMILARITY_THRESHOLD,
-        },
-    ).execute()
     matches = {}
-    for row in response.data:
-        if row.get("cluster_id") is not None and row.get("similarity") is not None:
-            matches[int(row["query_index"])] = (
-                str(row["cluster_id"]),
-                float(row["similarity"]),
-            )
+    for start in range(0, len(embeddings), DB_MATCH_BATCH_SIZE):
+        batch = embeddings[start : start + DB_MATCH_BATCH_SIZE]
+        query = [
+            {"index": start + offset, "embedding": _vector_literal(vector)}
+            for offset, vector in enumerate(batch)
+        ]
+        response = client.rpc(
+            "match_upfeed_article_clusters",
+            {
+                "query_embeddings": query,
+                "similarity_threshold": SIMILARITY_THRESHOLD,
+            },
+        ).execute()
+        for row in response.data:
+            if row.get("cluster_id") is not None and row.get("similarity") is not None:
+                matches[int(row["query_index"])] = (
+                    str(row["cluster_id"]),
+                    float(row["similarity"]),
+                )
+        del batch, query, response
     return matches
 
 
@@ -306,7 +378,7 @@ def _assign_clusters(
 def _insert_articles(client: Client, rows: Sequence[Mapping[str, Any]]) -> int:
     inserted = 0
     for start in range(0, len(rows), DB_BATCH_SIZE):
-        batch = list(rows[start : start + DB_BATCH_SIZE])
+        batch = rows[start : start + DB_BATCH_SIZE]
         response = (
             client.table(TABLE_NAME)
             .upsert(batch, on_conflict="id", ignore_duplicates=True)
@@ -330,6 +402,7 @@ def ingest_articles(
         if hasattr(client, "table")
         else _category_sources(categories, deadline)
     )
+    fetched_count = len(raw_articles)
 
     unique_metadata: dict[str, dict[str, Any]] = {}
     for raw in raw_articles:
@@ -338,25 +411,34 @@ def ingest_articles(
             unique_metadata.setdefault(article["id"], article)
 
     existing = _existing_ids(client, list(unique_metadata))
-    new_articles = [
-        article for article_id, article in unique_metadata.items()
-        if article_id not in existing
-    ]
-    if max_articles is not None:
-        new_articles = new_articles[:max_articles]
+    new_articles = []
+    for article_id, article in unique_metadata.items():
+        if max_articles is not None and len(new_articles) >= max_articles:
+            break
+        if article_id not in existing:
+            new_articles.append(article)
     if not new_articles:
         return {
-            "fetched": len(raw_articles),
-            "skipped": len(raw_articles),
+            "fetched": fetched_count,
+            "skipped": fetched_count,
             "inserted": 0,
             "clusters": 0,
         }
 
+    selected_urls = {article["url"] for article in new_articles}
     source_by_url: dict[str, Mapping[str, Any]] = {}
     for raw in raw_articles:
         source_url = raw.get("url") or raw.get("id")
-        if isinstance(source_url, str):
-            source_by_url.setdefault(source_url.strip(), raw)
+        if isinstance(source_url, str) and source_url.strip() in selected_urls:
+            source_by_url.setdefault(source_url.strip(), {
+                "description": raw.get("description"),
+                "image_url": raw.get("image_url"),
+                "media_thumbnail": raw.get("media_thumbnail") or raw.get("media:thumbnail"),
+                "media_content": raw.get("media_content") or raw.get("media:content"),
+                "enclosures": raw.get("enclosures") or raw.get("enclosure"),
+            })
+    del raw_articles, unique_metadata, existing, selected_urls
+
     ready_articles = []
     for article in new_articles:
         if deadline is not None and time.monotonic() >= deadline:
@@ -368,10 +450,11 @@ def ingest_articles(
         if not article.get("image_url"):
             article["image_url"] = _clean_image_url(raw.get("image_url"), base_url=article["url"])
         ready_articles.append(article)
+    del source_by_url
 
-    missing_images = [a for a in ready_articles if not a.get("image_url")]
+    missing_images = [a for a in ready_articles if not a.get("image_url")][:5]
     if missing_images and (deadline is None or time.monotonic() < deadline):
-        with ThreadPoolExecutor(max_workers=5) as executor:
+        with ThreadPoolExecutor(max_workers=3) as executor:
             futures = {
                 executor.submit(_fetch_og_image, article["url"], deadline): article
                 for article in missing_images
@@ -385,10 +468,11 @@ def ingest_articles(
                     article["image_url"] = og_image
 
     new_articles = ready_articles
+    del ready_articles
     if not new_articles:
         return {
-            "fetched": len(raw_articles),
-            "skipped": len(raw_articles),
+            "fetched": fetched_count,
+            "skipped": fetched_count,
             "inserted": 0,
             "clusters": 0,
         }
@@ -397,8 +481,8 @@ def ingest_articles(
     if deadline is not None and time.monotonic() >= deadline:
         logger.warning("Ingestion stopped before database matching at the run deadline")
         return {
-            "fetched": len(raw_articles),
-            "skipped": len(raw_articles),
+            "fetched": fetched_count,
+            "skipped": fetched_count,
             "inserted": 0,
             "clusters": 0,
         }
@@ -406,31 +490,35 @@ def ingest_articles(
     if deadline is not None and time.monotonic() >= deadline:
         logger.warning("Ingestion stopped before writing at the run deadline")
         return {
-            "fetched": len(raw_articles),
-            "skipped": len(raw_articles),
+            "fetched": fetched_count,
+            "skipped": fetched_count,
             "inserted": 0,
             "clusters": 0,
         }
     clusters = _assign_clusters(embeddings, database_matches)
-    rows = [
-        {
-            **article,
-            "cluster_id": cluster_id,
-            "embedding": _vector_literal(embedding),
-        }
-        for article, cluster_id, embedding in zip(new_articles, clusters, embeddings)
-    ]
-    inserted = _insert_articles(client, rows)
+    inserted = 0
+    for start in range(0, len(new_articles), DB_BATCH_SIZE):
+        end = start + DB_BATCH_SIZE
+        rows = [
+            {
+                **new_articles[index],
+                "cluster_id": clusters[index],
+                "embedding": _vector_literal(embeddings[index]),
+            }
+            for index in range(start, min(end, len(new_articles)))
+        ]
+        inserted += _insert_articles(client, rows)
+        del rows
 
     logger.info(
         "Ingested %d articles (%d skipped, %d clusters)",
         inserted,
-        len(raw_articles) - inserted,
+        fetched_count - inserted,
         len(set(clusters)),
     )
     return {
-        "fetched": len(raw_articles),
-        "skipped": len(raw_articles) - inserted,
+        "fetched": fetched_count,
+        "skipped": fetched_count - inserted,
         "inserted": inserted,
         "clusters": len(set(clusters)),
     }

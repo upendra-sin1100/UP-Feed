@@ -1,3 +1,4 @@
+import test_safety
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import unittest

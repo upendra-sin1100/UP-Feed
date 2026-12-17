@@ -1,3 +1,4 @@
+import test_safety
 import os
 import unittest
 from datetime import datetime, timezone
@@ -173,9 +174,10 @@ class PushTests(unittest.TestCase):
     def test_disputed_never_sends_and_unverified_requires_user_opt_in(self):
         unverified = _article("b" * 64, url="https://example.com/unverified")
         disputed = _article("c" * 64, url="https://example.com/disputed")
+        reported = _article("d" * 64, url="https://example.com/reported")
         verified_result = {"verdict": "verified"}
         client = _client(
-            [VERIFIED_ARTICLE, unverified, disputed],
+            [VERIFIED_ARTICLE, unverified, disputed, reported],
             [
                 {"user_id": USER_ID, "interests": ["world"], "allow_unverified_push": True},
                 {"user_id": "22222222-2222-4222-8222-222222222222", "interests": ["world"], "allow_unverified_push": False},
@@ -188,6 +190,7 @@ class PushTests(unittest.TestCase):
                 {"article_hash": VERIFIED_ARTICLE["id"], "result": verified_result},
                 {"article_hash": unverified["id"], "result": {"verdict": "unverified"}},
                 {"article_hash": disputed["id"], "result": {"verdict": "disputed"}},
+                {"article_hash": reported["id"], "result": {"verdict": "reported"}},
             ],
         )
         sends = []
@@ -201,16 +204,18 @@ class PushTests(unittest.TestCase):
             )
         ):
             summary = push.send_new_article_notifications(
-                [VERIFIED_ARTICLE["id"], unverified["id"], disputed["id"]]
+                [VERIFIED_ARTICLE["id"], unverified["id"], disputed["id"], reported["id"]]
             )
 
-        self.assertEqual(summary["sent"], 3)
+        self.assertEqual(summary["sent"], 5)
         self.assertEqual(
             sends,
             [
                 ("https://push.example/a", VERIFIED_ARTICLE["url"]),
                 ("https://push.example/b", VERIFIED_ARTICLE["url"]),
                 ("https://push.example/a", unverified["url"]),
+                ("https://push.example/a", reported["url"]),
+                ("https://push.example/b", reported["url"]),
             ],
         )
 

@@ -45,6 +45,9 @@
   --verdict-verified-bg: #dff1e3;
   --verdict-verified-ink: #184f2b;
   --verdict-verified-border: #8ec49b;
+  --verdict-reported-bg: #e8e9ec;
+  --verdict-reported-ink: #343944;
+  --verdict-reported-border: #a5aab4;
   --verdict-unverified-bg: #f6ebd0;
   --verdict-unverified-ink: #5e420c;
   --verdict-unverified-border: #cfa956;
@@ -90,6 +93,9 @@
   --verdict-verified-bg: #173a25;
   --verdict-verified-ink: #a7e4b7;
   --verdict-verified-border: #3e8557;
+  --verdict-reported-bg: #30343b;
+  --verdict-reported-ink: #d5d9e0;
+  --verdict-reported-border: #737b88;
   --verdict-unverified-bg: #3a3018;
   --verdict-unverified-ink: #f0d47a;
   --verdict-unverified-border: #8a7230;
@@ -714,6 +720,12 @@ body {
   color: var(--verdict-verified-ink);
   background: var(--verdict-verified-bg);
   border-color: var(--verdict-verified-border);
+}
+
+.verdict-badge--reported {
+  color: var(--verdict-reported-ink);
+  background: var(--verdict-reported-bg);
+  border-color: var(--verdict-reported-border);
 }
 
 .verdict-badge--unverified {

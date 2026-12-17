@@ -7,6 +7,7 @@ export default function AuthModal({ configured, onClose, onSuccess }) {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [busy, setBusy] = useState(false)
+  const [googleBusy, setGoogleBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [needsConfirmation, setNeedsConfirmation] = useState(false)
@@ -35,7 +36,6 @@ export default function AuthModal({ configured, onClose, onSuccess }) {
       if (result.error) {
         if (result.error.code === 'email_not_confirmed' || /email not confirmed/i.test(result.error.message)) {
           setNeedsConfirmation(true)
-          throw new Error('Confirm your email before signing in. Open the confirmation link in your inbox or spam folder, then return here.')
         }
         throw result.error
       }
@@ -44,6 +44,22 @@ export default function AuthModal({ configured, onClose, onSuccess }) {
       else throw new Error('Sign-in did not finish. Please try again.')
     } catch (err) { setError(err.message || 'Sign-in failed. Please try again.') }
     finally { setBusy(false) }
+  }
+  const signInWithGoogle = async () => {
+    if (busy || googleBusy) return
+    setGoogleBusy(true); setError(''); setMessage('')
+    try {
+      const client = await getSupabaseClient()
+      if (!client) throw new Error('Account sign-in has not been configured yet.')
+      const { error: oauthError } = await client.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: window.location.origin },
+      })
+      if (oauthError) throw oauthError
+    } catch (err) {
+      setError(`Could not sign in with Google. ${err.message || 'Please try again.'}`)
+      setGoogleBusy(false)
+    }
   }
   const resendConfirmation = async () => {
     if (busy) return
@@ -61,10 +77,10 @@ export default function AuthModal({ configured, onClose, onSuccess }) {
     } catch (err) { setError(err.message || 'Could not request the email. Please try again.') }
     finally { setBusy(false) }
   }
-  return <div className="overlay overlay--auth" onClick={() => !busy && onClose()}>
+  return <div className="overlay overlay--auth" onClick={() => !busy && !googleBusy && onClose()}>
     <section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title" ref={modalRef}
       onClick={e => e.stopPropagation()} onKeyDown={e => {
-        if (e.key === 'Escape' && !busy) onClose()
+        if (e.key === 'Escape' && !busy && !googleBusy) onClose()
         if (e.key === 'Tab') {
           const controls = [...modalRef.current.querySelectorAll('button:not(:disabled), input, a[href]')]
           const first = controls[0], last = controls.at(-1)
@@ -72,24 +88,31 @@ export default function AuthModal({ configured, onClose, onSuccess }) {
           if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus() }
         }
       }}>
-      <button className="close-x auth-close" aria-label="Close sign in" disabled={busy} onClick={onClose}>×</button>
+      <button className="close-x auth-close" aria-label="Close sign in" disabled={busy || googleBusy} onClick={onClose}>×</button>
       <span className="edition-kicker">YOUR PERSONAL READING ROOM</span>
       <h2 id="auth-title">{mode === 'signup' ? 'Make yourself at home.' : 'Welcome back.'}</h2>
       <p>Sign in with your email and password to save stories and manage your collections.</p>
       {!configured ? <p role="alert">Sign-in is not configured yet. Add your Supabase URL and publishable key to the frontend settings.</p> :
-        <form onSubmit={submit}>
-          <label>Email<input type="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} disabled={busy} /></label>
-          <label>Password<input type="password" required minLength={mode === 'signup' ? 8 : undefined} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} value={password} onChange={e => setPassword(e.target.value)} disabled={busy} /></label>
-          {mode === 'signup' && <>
-            <small>Use at least 8 characters.</small>
-            <label>Confirm password<input type="password" required minLength={8} autoComplete="new-password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} disabled={busy} /></label>
-          </>}
+        <>
+          <button className="auth-google" type="button" disabled={busy || googleBusy} onClick={signInWithGoogle}>
+            <span className="auth-google__icon" aria-hidden="true">G</span>
+            {googleBusy ? 'Connecting to Google…' : 'Continue with Google'}
+          </button>
+          <div className="auth-divider" aria-hidden="true"><span>or</span></div>
           {error && <p className="auth-error" role="alert">{error}</p>}
           {message && <p className="auth-message" role="status">{message}</p>}
-          {needsConfirmation && <button className="auth-switch" type="button" disabled={busy} onClick={resendConfirmation}>Resend confirmation email</button>}
-          <button className="auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'signup' ? 'Create account' : 'Sign in'}</button>
-          <button className="auth-switch" type="button" disabled={busy} onClick={() => { setMode(mode === 'signup' ? 'signin' : 'signup'); setError(''); setMessage('') }}>{mode === 'signup' ? 'Already have an account? Sign in' : 'New here? Create an account'}</button>
-        </form>}
+          <form onSubmit={submit}>
+            <label>Email<input type="email" required autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} disabled={busy || googleBusy} /></label>
+            <label>Password<input type="password" required minLength={mode === 'signup' ? 8 : undefined} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} value={password} onChange={e => setPassword(e.target.value)} disabled={busy || googleBusy} /></label>
+            {mode === 'signup' && <>
+              <small>Use at least 8 characters.</small>
+              <label>Confirm password<input type="password" required minLength={8} autoComplete="new-password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} disabled={busy || googleBusy} /></label>
+            </>}
+            {needsConfirmation && <button className="auth-switch" type="button" disabled={busy || googleBusy} onClick={resendConfirmation}>Resend confirmation email</button>}
+            <button className="auth-submit" disabled={busy || googleBusy}>{busy ? 'Please wait…' : mode === 'signup' ? 'Create account' : 'Sign in'}</button>
+            <button className="auth-switch" type="button" disabled={busy || googleBusy} onClick={() => { setMode(mode === 'signup' ? 'signin' : 'signup'); setError(''); setMessage('') }}>{mode === 'signup' ? 'Already have an account? Sign in' : 'New here? Create an account'}</button>
+          </form>
+        </>}
     </section>
   </div>
 }

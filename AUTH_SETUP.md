@@ -1,10 +1,10 @@
 # Authentication and private saved stories
 
-The app uses email and password for registration and sign-in. Google sign-in is
-not used. Registration includes password confirmation. Supabase Auth manages
-accounts and password hashing; do not create a separate password table or insert
-passwords with SQL. No additional SQL migration is needed to enable email login.
-The migrations below provide private saved stories and collections after login.
+The app supports email/password registration and sign-in as well as Google OAuth.
+Registration includes password confirmation. Supabase Auth manages accounts and
+password hashing; do not create a separate password table or insert passwords
+with SQL. No additional SQL migration is needed for either sign-in method. The
+migrations below provide private saved stories and collections after login.
 
 ## 1. Apply the SQL
 
@@ -62,19 +62,28 @@ variable. A service-role key is not required for this implementation.
 
 ## 3. Configure Supabase Auth
 
-Enable the Email provider. Keep email confirmation enabled for production.
-Set the Site URL to your frontend deployment and allow your development URL
-(`http://localhost:5173` and/or `http://127.0.0.1:5173`) in Redirect URLs.
-Use the actual deployed frontend URL for production confirmation redirects.
-Allow `http://localhost:5173/?welcome=1`, `http://127.0.0.1:5173/?welcome=1`,
-and your deployed frontend URL with `/?welcome=1` in Supabase Redirect URLs.
-New confirmation and resend links request this destination: the news feed opens
-directly and shows a welcome banner after a session is established. Existing
-emails keep their original redirect. Supabase's hosted email page and redirect
-allowlist are cloud settings and are not changed by editing the frontend.
-The app supports email/password registration, confirmation, sign-in, session
-restoration, token refresh, and sign-out. Configure production email delivery
-in Supabase before inviting users.
+Enable the Email and Google providers. Keep email confirmation enabled for
+production. Set the Site URL to `https://up-feed.vercel.app` and add these
+frontend origins to Supabase Auth's Redirect URLs:
+
+- `https://up-feed.vercel.app`
+- `http://localhost:5173`
+- `http://127.0.0.1:5173` (optional alternate local origin)
+
+The Google button redirects back to the current frontend origin. In Google
+Cloud's OAuth client, add the callback URL shown by Supabase under
+Authentication > Providers > Google as an authorized redirect URI. Enter the
+Google client credentials in Supabase only; never put the Google client secret
+or any other secret in frontend environment variables.
+
+Email confirmation links use `/?welcome=1`, so also allow
+`https://up-feed.vercel.app/?welcome=1` and
+`http://localhost:5173/?welcome=1` (and the 127.0.0.1 variant if used) in
+Supabase Redirect URLs. Existing emails keep their original redirect.
+Supabase's provider settings and redirect allowlist are cloud settings and are
+not changed by editing the frontend. The app restores the session after OAuth
+redirect and loads the user's interests and saved stories. Configure production
+email delivery in Supabase before inviting users.
 
 If login reports an unconfirmed email, open the signup link in your inbox or
 spam folder. The sign-in dialog also offers **Resend confirmation email**, with

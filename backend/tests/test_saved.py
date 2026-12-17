@@ -1,3 +1,4 @@
+import test_safety
 import unittest
 from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
@@ -94,7 +95,7 @@ class SavedTests(unittest.TestCase):
             'image_url': 'https://example.org/cover.jpg',
             'source': 'Example News',
             'description': 'Full publisher description.',
-            'verdict': 'verified',
+            'verdict': 'reported',
         }
         with patch('app.saved.database', return_value=[{'id': 9, 'user_id': A, **snapshot}]) as db:
             response = self.client.post('/api/bookmarks', json=snapshot)

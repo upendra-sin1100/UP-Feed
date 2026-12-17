@@ -490,7 +490,7 @@ export default function App() {
         }
         const byUrl = {}
         for (const article of result.data || []) {
-          if (!article.url || !['verified', 'unverified', 'disputed'].includes(article.verdict)) continue
+          if (!article.url || !['verified', 'reported', 'unverified', 'disputed'].includes(article.verdict)) continue
           byUrl[article.url] = {
             verdict: article.verdict,
             confidence: article.confidence,
@@ -623,6 +623,7 @@ export default function App() {
       const client = await getSupabaseClient()
       const { error } = await client.auth.signOut({ scope: 'local' })
       if (error) throw error
+      setAuthOpen(false)
       setLibrary({ userId: null, collections: [], bookmarks: [] })
       setCollPickerFor(null); setPendingSave(null); setActiveColl(null)
       addToast('Signed out.', 'info')
@@ -847,7 +848,7 @@ export default function App() {
           onClose={() => setPreferencesOpen(false)}
         />
       )}
-      {authOpen && <AuthModal configured={configured}
+      {authOpen && !user && <AuthModal configured={configured}
         onClose={() => { setAuthOpen(false); setPendingSave(null) }}
         onSuccess={() => setAuthOpen(false)} />}
       {/* Header */}
@@ -1326,6 +1327,7 @@ function isHttpUrl(value) {
 function VerdictBadge({ verdict, onClick, expanded = false }) {
   const labels = {
     verified: 'Verified',
+    reported: 'Reported',
     unverified: 'Unverified',
     disputed: 'Disputed',
   }

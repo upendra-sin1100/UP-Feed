@@ -1,9 +1,12 @@
+import test_safety
 import json
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import classify
+from app.llm import ProviderRateLimited
 
 
 VALID = {
@@ -22,8 +25,11 @@ class FakeQuery:
         self.article_id = None
         self.cursor = None
         self.order_field = "id"
+        self.order_fields = []
         self.batch_size = None
         self.pending_only = False
+        self.min_created_at = None
+        self.descending = False
 
     def select(self, _fields):
         return self
@@ -37,8 +43,15 @@ class FakeQuery:
         self.cursor = value
         return self
 
-    def order(self, field):
+    def gte(self, field, value):
+        if field == "created_at":
+            self.min_created_at = value
+        return self
+
+    def order(self, field, desc=False):
         self.order_field = field
+        self.descending = desc
+        self.order_fields.append((field, desc))
         return self
 
     def limit(self, value):
@@ -67,14 +80,22 @@ class FakeQuery:
             if self.pending_only
             and article["category"] is None
             and (self.cursor is None or article["id"] > self.cursor)
+            and (self.min_created_at is None or (article.get("created_at") or "") >= self.min_created_at)
         ]
-        articles.sort(key=lambda article: (article.get(self.order_field) or "", article["id"]))
+        articles.sort(
+            key=lambda article: tuple(article.get(field) or "" for field, _desc in self.order_fields),
+            reverse=self.descending,
+        )
         return SimpleNamespace(data=articles[: self.batch_size])
 
 
 class FakeClient:
     def __init__(self, articles):
-        self.articles = {article["id"]: article.copy() for article in articles}
+        now = datetime.now(timezone.utc).isoformat()
+        self.articles = {
+            article["id"]: {"created_at": now, **article}
+            for article in articles
+        }
 
     def table(self, _name):
         return FakeQuery(self)
@@ -108,13 +129,91 @@ class ClassificationTests(unittest.TestCase):
 
     def test_retries_once_after_invalid_json(self):
         outputs = ["not json", json.dumps(VALID)]
-        article = {"title": "Headline", "source": "Example", "text": "Short text"}
+        article = {
+            "title": "A new AI system is announced",
+            "source": "Example",
+            "text": "Researchers announced a new system. The team plans further testing. Researchers say testing will continue. AI research continues.",
+        }
         with patch.object(classify, "_allowed_categories", return_value={"technology"}), \
                 patch.object(classify, "_rate_limited_llm_call", side_effect=outputs) as call:
             result = classify.classify_article(article)
 
-        self.assertEqual(result, VALID)
+        self.assertEqual(result, {**VALID, "classification_version": classify.CLASSIFICATION_LOGIC_VERSION})
         self.assertEqual(call.call_count, 2)
+
+    def test_provider_429_does_not_consume_a_classification_attempt(self):
+        article = {
+            "title": "A new AI system is announced",
+            "source": "Example",
+            "text": "Researchers announced a new system. The team plans further testing. Researchers say testing will continue. AI research continues.",
+        }
+        with patch.object(classify, "_allowed_categories", return_value={"technology"}), \
+                patch.object(classify, "_rate_limited_llm_call", side_effect=[ProviderRateLimited("Groq", 0), json.dumps(VALID)]) as call, \
+                patch.object(classify.time, "sleep") as sleep:
+            result = classify.classify_article(article)
+        self.assertEqual(result, {**VALID, "classification_version": classify.CLASSIFICATION_LOGIC_VERSION})
+        self.assertEqual(call.call_count, 2)
+        sleep.assert_not_called()
+
+    def test_value_error_log_uses_short_safe_reason(self):
+        article = {"title": "Headline", "text": "Text"}
+        with patch.object(classify, "_rate_limited_llm_call", return_value="not-json"), \
+                self.assertLogs(classify.logger, level="WARNING") as captured:
+            classify.classify_article(article)
+        output = "\n".join(captured.output)
+        self.assertIn("invalid JSON", output)
+        self.assertNotIn("Headline", output)
+        self.assertNotIn("not-json", output)
+
+    def test_grounding_check_retries_unsupported_number_then_accepts(self):
+        unsupported = {**VALID, "notification_body": "Researchers say 2026 is the testing year."}
+        article = {"title": "A new AI system", "text": "Researchers announced a new system. Researchers say testing will continue. AI research continues."}
+        with patch.object(classify, "_allowed_categories", return_value={"technology"}), \
+                patch.object(classify, "_rate_limited_llm_call", side_effect=[json.dumps(unsupported), json.dumps(VALID)]) as call:
+            result = classify.classify_article(article)
+        self.assertEqual(result, {**VALID, "classification_version": classify.CLASSIFICATION_LOGIC_VERSION})
+        self.assertEqual(call.call_count, 2)
+
+    def test_grounding_check_retries_unsupported_proper_noun(self):
+        unsupported = {**VALID, "notification_title": "Researchers in Paris"}
+        article = {"title": "A new AI system", "text": "Researchers announced a new system. Researchers say testing will continue. AI research continues."}
+        with patch.object(classify, "_allowed_categories", return_value={"technology"}), \
+                patch.object(classify, "_rate_limited_llm_call", side_effect=[json.dumps(unsupported), json.dumps(VALID)]) as call:
+            result = classify.classify_article(article)
+        self.assertEqual(result, {**VALID, "classification_version": classify.CLASSIFICATION_LOGIC_VERSION})
+        self.assertEqual(call.call_count, 2)
+
+    def test_grounding_failure_falls_back_to_title_and_clears_summary(self):
+        unsupported = {**VALID, "notification_body": "Researchers say 2026 is the testing year."}
+        article = {"title": "A new AI system", "text": "Researchers announced a new system."}
+        with patch.object(classify, "_allowed_categories", return_value={"world", "technology"}), \
+                patch.object(classify, "_rate_limited_llm_call", return_value=json.dumps(unsupported)) as call:
+            result = classify.classify_article(article)
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(result["category"], "technology")
+        self.assertEqual(result["tags"], [])
+        self.assertEqual(result["summary_2_lines"], "")
+        self.assertEqual(result["notification_title"], article["title"])
+        self.assertEqual(result["notification_body"], article["title"])
+
+    def test_fallback_uses_technology_keywords_and_empty_tags(self):
+        with patch.object(classify, "_allowed_categories", return_value={"world", "technology"}), \
+                patch.object(classify, "_rate_limited_llm_call", return_value="invalid"):
+            for keyword in ("AI", "tech", "software", "chip", "cyber"):
+                result = classify.classify_article({"title": f"{keyword} update"})
+                self.assertEqual(result["category"], "technology")
+                self.assertEqual(result["tags"], [])
+                self.assertEqual(result["summary_2_lines"], "")
+
+            result = classify.classify_article({"title": "Local community update"})
+        self.assertEqual(result["category"], "world")
+        self.assertEqual(result["tags"], [])
+
+    def test_max_age_setting_defaults_to_48_hours(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(classify._max_age_hours(), 48)
+        with patch.dict("os.environ", {"CLASSIFY_MAX_AGE_HOURS": "24"}):
+            self.assertEqual(classify._max_age_hours(), 24)
 
     def test_classifies_and_saves_pending_rows_in_batches(self):
         rows = [
@@ -148,7 +247,7 @@ class ClassificationTests(unittest.TestCase):
                 "classified": 2,
                 "failed": 0,
                 "batches": 2,
-                "article_ids": ["article-1", "article-2"],
+                "article_ids": ["article-2", "article-1"],
             },
         )
         for article_id in ("article-1", "article-2"):
@@ -180,8 +279,10 @@ class ClassificationTests(unittest.TestCase):
             "source": "Example",
             "description": "Publisher description",
         })
-        self.assertIn("only from the article's own headline and description", messages[0]["content"])
-        self.assertIn("do not use clickbait", messages[0]["content"])
+        self.assertIn("Use ONLY facts present in title and description", messages[0]["content"])
+        self.assertIn("former/current", messages[0]["content"])
+        self.assertIn("Preserve attribution", messages[0]["content"])
+        self.assertIn("prefer world or politics", messages[0]["content"])
 
     def test_fast_tier_uses_json_mode(self):
         with patch.object(classify, "llm_call", return_value='{"ok":true}') as call, \
@@ -195,14 +296,15 @@ class ClassificationTests(unittest.TestCase):
             json_mode=True,
         )
 
-    def test_processes_oldest_unclassified_articles_first_with_concurrency(self):
+    def test_processes_newest_unclassified_articles_first_and_ignores_stale_rows(self):
+        now = datetime.now(timezone.utc)
         rows = [
             {
                 "id": "article-newer",
                 "title": "Newer",
                 "source": "Example",
                 "text": "Text",
-                "created_at": "2026-12-16T12:00:00+00:00",
+                "created_at": (now - timedelta(hours=3)).isoformat(),
                 "category": None,
                 "tags": [],
                 "summary_2_lines": None,
@@ -212,7 +314,7 @@ class ClassificationTests(unittest.TestCase):
                 "title": "Oldest",
                 "source": "Example",
                 "text": "Text",
-                "created_at": "2026-12-15T06:00:00+00:00",
+                "created_at": (now - timedelta(days=3)).isoformat(),
                 "category": None,
                 "tags": [],
                 "summary_2_lines": None,
@@ -222,7 +324,7 @@ class ClassificationTests(unittest.TestCase):
                 "title": "Middle",
                 "source": "Example",
                 "text": "Text",
-                "created_at": "2026-12-16T06:00:00+00:00",
+                "created_at": (now - timedelta(hours=12)).isoformat(),
                 "category": None,
                 "tags": [],
                 "summary_2_lines": None,
@@ -233,9 +335,9 @@ class ClassificationTests(unittest.TestCase):
                 patch.object(classify, "classify_article", return_value=VALID):
             result = classify.classify_pending_articles(batch_size=3, max_articles=2, max_workers=2)
 
-        self.assertEqual(result["article_ids"], ["article-oldest", "article-middle"])
+        self.assertEqual(result["article_ids"], ["article-newer", "article-middle"])
         self.assertEqual(result["classified"], 2)
-        self.assertIsNone(client.articles["article-newer"]["category"])
+        self.assertIsNone(client.articles["article-oldest"]["category"])
 
 
 if __name__ == "__main__":

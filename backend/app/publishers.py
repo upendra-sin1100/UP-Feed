@@ -4,7 +4,7 @@ from datetime import timezone
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from time import time
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 from xml.etree import ElementTree
 from bs4 import BeautifulSoup
 import requests
@@ -65,7 +65,7 @@ def parse_feed(xml, feed_url):
     return articles
 
 
-@lru_cache(maxsize=96)
+@lru_cache(maxsize=16)
 def _fetch(url, bucket):
     response = requests.get(url, timeout=8, headers={'User-Agent': 'UpFeed/1.0 RSS reader'})
     response.raise_for_status()
@@ -95,9 +95,43 @@ def fetch_publisher_feeds(query, search=False, skip_urls=None, on_result=None):
                 on_result(url, 0, type(error).__name__)
             return []
 
-    with ThreadPoolExecutor(max_workers=8) as executor:
+    with ThreadPoolExecutor(max_workers=4) as executor:
         articles = [a for group in executor.map(fetch, active_urls) for a in group]
     if search:
         terms = query.casefold().split()
         articles = [a for a in articles if all(term in (a['title'] + ' ' + a['description']).casefold() for term in terms)]
     return articles
+
+
+def canonical_article_url(url):
+    """Normalize a story URL for feed-to-database matching."""
+    try:
+        parts = urlsplit(url)
+    except (TypeError, ValueError):
+        return None
+    if parts.scheme.casefold() not in ('http', 'https') or not parts.netloc:
+        return None
+    return urlunsplit((parts.scheme.casefold(), parts.netloc.casefold(), parts.path, '', ''))
+
+
+def rss_image_map(categories=()):
+    """Fetch publisher RSS using its standard client and index HTTPS images by story URL."""
+    selected = sorted({str(category).strip() for category in categories if category})
+    articles = []
+    if selected:
+        for category in selected:
+            articles.extend(fetch_publisher_feeds(category))
+    else:
+        articles = fetch_publisher_feeds('', search=True)
+
+    images = {}
+    for article in articles:
+        key = canonical_article_url(article.get('url') or article.get('id'))
+        image = article.get('image_url')
+        try:
+            parts = urlsplit(image) if isinstance(image, str) else None
+        except ValueError:
+            parts = None
+        if key and parts and parts.scheme.casefold() == 'https' and parts.netloc:
+            images.setdefault(key, image)
+    return images

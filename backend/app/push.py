@@ -275,7 +275,7 @@ def send_new_article_notifications(
         verdict = factcheck.get("verdict") if factcheck else "unverified"
         if verdict == "disputed":
             continue
-        is_verified = verdict == "verified"
+        is_verified = verdict in {"verified", "reported"}
 
         for user_id, preference in preferences_by_user.items():
             if deadline is not None and time.monotonic() >= deadline:

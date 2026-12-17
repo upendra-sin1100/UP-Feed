@@ -1,11 +1,6 @@
 name: Deploy backend to Hugging Face Space
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "backend/**"
   workflow_dispatch:
 
 permissions:

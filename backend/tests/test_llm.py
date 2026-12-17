@@ -1,3 +1,4 @@
+import test_safety
 import os
 import unittest
 from unittest.mock import Mock, patch
@@ -19,23 +20,33 @@ class LlmTests(unittest.TestCase):
         gemini.assert_called_once_with(messages, False)
         openrouter.assert_not_called()
 
-    def test_retries_rate_limited_requests_with_backoff(self):
-        rate_limited = Mock(status_code=429)
-        rate_limited.raise_for_status.side_effect = requests.HTTPError(
-            response=rate_limited
-        )
-        successful = Mock(status_code=200)
-        successful.json.return_value = {"ok": True}
+    def test_429_on_groq_falls_through_to_gemini(self):
+        messages = [{"role": "user", "content": "Hello"}]
+        with patch.object(llm, "_call_groq", side_effect=llm.ProviderRateLimited("Groq", 9)), \
+                patch.object(llm, "_call_gemini", return_value="Gemini answer") as gemini:
+            result = llm.llm_call(messages, "fast")
+        self.assertEqual(result, "Gemini answer")
+        gemini.assert_called_once_with(messages, False)
 
-        with patch.object(
-            llm.requests, "post", side_effect=[rate_limited, successful]
-        ) as post, \
+    def test_429_defers_provider_without_immediate_retry(self):
+        rate_limited = Mock(status_code=429, headers={"Retry-After": "12"})
+        with patch.object(llm, "_reserve_provider_slot"), \
+                patch.object(llm.requests, "post", return_value=rate_limited) as post:
+            with self.assertRaises(llm.ProviderRateLimited) as error:
+                llm._post_json("Groq", "https://example.test", {}, {})
+
+        self.assertEqual(error.exception.retry_after, 12)
+        self.assertEqual(post.call_count, 1)
+
+    def test_groq_minimum_interval_is_shared_by_provider_slots(self):
+        llm._provider_next_call.clear()
+        llm._provider_cooldown_until.clear()
+        with patch.dict(os.environ, {"LLM_MIN_INTERVAL_SECONDS_GROQ": "7"}), \
+                patch.object(llm.time, "monotonic", return_value=100), \
                 patch.object(llm.time, "sleep") as sleep:
-            result = llm._post_json("Groq", "https://example.test", {}, {})
-
-        self.assertEqual(result, {"ok": True})
-        self.assertEqual(post.call_count, 2)
-        sleep.assert_called_once_with(llm.BACKOFF_SECONDS)
+            llm._reserve_provider_slot("Groq", None)
+            llm._reserve_provider_slot("Groq", None)
+        sleep.assert_called_once_with(7)
 
     def test_http_error_logs_status_and_redacted_truncated_body(self):
         api_key = "test-api-key"
@@ -46,6 +57,7 @@ class LlmTests(unittest.TestCase):
         )
 
         with patch.dict(os.environ, {"GROQ_API_KEY": api_key}), \
+                patch.object(llm, "_reserve_provider_slot"), \
                 patch.object(llm.requests, "post", return_value=failed_response), \
                 self.assertLogs(llm.logger, level="WARNING") as captured:
             with self.assertRaises(requests.HTTPError):

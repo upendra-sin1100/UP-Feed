@@ -74,11 +74,13 @@ DEFAULT_CORS_ALLOWED_ORIGINS = (
     "http://localhost:3000",
     "http://127.0.0.1:5173",
     "http://127.0.0.1:5174",
+    "https://localhost",
+    "capacitor://localhost",
 )
 configured_origins = os.getenv("CORS_ALLOWED_ORIGINS", ",".join(DEFAULT_CORS_ALLOWED_ORIGINS))
 cors_allowed_origins = list(dict.fromkeys(
     [origin.strip() for origin in configured_origins.split(",") if origin.strip()]
-    + ["https://up-feed.vercel.app"]
+    + ["https://up-feed.vercel.app", "https://localhost", "capacitor://localhost"]
 ))
 app.add_middleware(
     CORSMiddleware,

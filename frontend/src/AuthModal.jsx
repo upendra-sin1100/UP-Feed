@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import getSupabaseClient from './lib/supabase'
+import { Capacitor } from '@capacitor/core'
+import { Browser } from '@capacitor/browser'
+
+const NATIVE_AUTH_CALLBACK = 'com.upendra.upfeed://login-callback'
 
 export default function AuthModal({ configured, onClose, onSuccess }) {
   const [mode, setMode] = useState('signin')
@@ -31,7 +35,7 @@ export default function AuthModal({ configured, onClose, onSuccess }) {
       if (!client) throw new Error('Account sign-in has not been configured yet.')
       const result = mode === 'signup'
         ? await client.auth.signUp({ email: email.trim(), password,
-            options: { emailRedirectTo: `${window.location.origin}/?welcome=1` } })
+            options: { emailRedirectTo: Capacitor.isNativePlatform() ? `${NATIVE_AUTH_CALLBACK}?welcome=1` : `${window.location.origin}/?welcome=1` } })
         : await client.auth.signInWithPassword({ email: email.trim(), password })
       if (result.error) {
         if (result.error.code === 'email_not_confirmed' || /email not confirmed/i.test(result.error.message)) {
@@ -51,11 +55,15 @@ export default function AuthModal({ configured, onClose, onSuccess }) {
     try {
       const client = await getSupabaseClient()
       if (!client) throw new Error('Account sign-in has not been configured yet.')
-      const { error: oauthError } = await client.auth.signInWithOAuth({
+      const { data, error: oauthError } = await client.auth.signInWithOAuth({
         provider: 'google',
-        options: { redirectTo: window.location.origin },
+        options: {
+          redirectTo: Capacitor.isNativePlatform() ? NATIVE_AUTH_CALLBACK : window.location.origin,
+          skipBrowserRedirect: Capacitor.isNativePlatform(),
+        },
       })
       if (oauthError) throw oauthError
+      if (Capacitor.isNativePlatform() && data.url) await Browser.open({ url: data.url })
     } catch (err) {
       setError(`Could not sign in with Google. ${err.message || 'Please try again.'}`)
       setGoogleBusy(false)
@@ -70,7 +78,7 @@ export default function AuthModal({ configured, onClose, onSuccess }) {
       const client = await getSupabaseClient()
       if (!client) throw new Error('Account sign-in has not been configured yet.')
       const { error: resendError } = await client.auth.resend({ type: 'signup', email: email.trim(),
-        options: { emailRedirectTo: `${window.location.origin}/?welcome=1` } })
+        options: { emailRedirectTo: Capacitor.isNativePlatform() ? `${NATIVE_AUTH_CALLBACK}?welcome=1` : `${window.location.origin}/?welcome=1` } })
       if (resendError) throw resendError
       setResendAfter(Date.now() + 60000)
       setMessage('If this account needs confirmation, a new link has been requested. Check your inbox and spam folder.')

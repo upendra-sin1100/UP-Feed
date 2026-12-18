@@ -40,6 +40,7 @@ non-sensitive configuration.
 | `VAPID_PUBLIC_KEY` | Variable; push notification public key |
 | `VAPID_PRIVATE_KEY` | Secret; push notification private key |
 | `VAPID_SUBJECT` | Variable; push notification contact URI |
+| `FCM_SERVICE_ACCOUNT_JSON` | Secret; Firebase service-account JSON for Android push delivery |
 | `DATABASE_URL` | Secret; optional PostgreSQL connection string |
 | `CORS_ALLOWED_ORIGINS` | Variable; comma-separated frontend origins |
 | `ARTICLE_SIMILARITY_THRESHOLD` | Optional variable; defaults to `0.72` |
@@ -81,6 +82,18 @@ The Space API URL is `https://<username>-<space-name>.hf.space`. Update:
   workflow to the Space API URL.
 - `CORS_ALLOWED_ORIGINS` in Space settings to include
   `https://up-feed.vercel.app` and any local frontend origin you use.
+
+The backend also allows Capacitor's Android WebView origins
+`https://localhost` and `capacitor://localhost`. If you override
+`CORS_ALLOWED_ORIGINS`, these two origins are still appended by the app.
+
+For Android FCM, apply
+[`migrations/017_native_push_devices.sql`](migrations/017_native_push_devices.sql)
+after migrations 001–016. Store the Firebase service-account JSON in the
+backend host's `FCM_SERVICE_ACCOUNT_JSON` secret. Never commit this JSON or
+place it in a frontend `VITE_` variable. The Android app's separate
+`google-services.json` is client configuration, not the service-account key;
+keep the local file under `frontend/android/app/` (Git ignores it).
 
 The frontend's Supabase Auth redirect URLs remain frontend URLs and do not need
 to change when the API moves.

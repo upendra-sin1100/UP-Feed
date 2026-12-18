@@ -1001,17 +1001,26 @@ body {
 }
 
 .card--grid .card__actions {
-  justify-content: flex-end;
+  justify-content: space-between;
+  gap: 8px;
 }
 
-.card--grid .icon-btn {
-  width: 34px;
-  height: 34px;
+.card--grid .icon-btn,
+.card--grid .source-link {
+  width: 38px;
+  height: 38px;
   padding: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 14px;
+  flex-shrink: 0;
+}
+
+.read-btn--compact {
+  padding: 8px 12px;
+  min-height: 38px;
+  font-size: 12px;
 }
 
 /* ── Collection modal ── */
@@ -1453,230 +1462,6 @@ body {
 }
 
 @media (max-width: 640px) {
-  .app-container {
-    padding: 0 0 60px;
-  }
-
-  /* Header */
-  .site-header {
-    padding: 12px 0 0;
-  }
-
-  .header-top {
-    flex-direction: row;
-    align-items: center;
-    flex-wrap: nowrap;
-    gap: 8px;
-    padding: 0 12px;
-    margin-bottom: 10px;
-  }
-
-  .logo-mark {
-    width: 32px;
-    height: 32px;
-    font-size: 12px;
-    flex-shrink: 0;
-  }
-
-  .logo-title {
-    font-size: 16px;
-  }
-
-  .logo-sub {
-    display: none;
-  }
-
-  /* Hide logo text entirely on very small screens */
-  @media (max-width: 400px) {
-    .logo-text {
-      display: none;
-    }
-  }
-
-  /* Search & controls */
-  .header-controls {
-    gap: 8px;
-    flex: 1;
-    justify-content: flex-end;
-    flex-wrap: nowrap;
-    min-width: 0;
-  }
-
-  .search-wrap {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .search-input {
-    width: 100%;
-    min-width: 0;
-  }
-
-  .search-input:focus {
-    width: 100%;
-  }
-
-  .theme-toggle {
-    width: 36px;
-    height: 36px;
-    flex-shrink: 0;
-  }
-
-  /* Tabs — tighter on mobile */
-  .genre-tabs {
-    padding: 0 12px;
-    gap: 0;
-  }
-
-  .tab-btn {
-    padding: 8px 10px;
-    font-size: 10px;
-    min-height: 40px;
-  }
-
-  .more-btn {
-    min-width: unset;
-    gap: 3px;
-  }
-
-  /* Float the more button so it's accessible while scrolling */
-  .more-btn {
-    position: fixed;
-    top: 12px;
-    right: 12px;
-    z-index: 1200;
-    background: var(--paper-card);
-    border: 1px solid var(--border-strong);
-    padding: 6px 10px;
-    border-radius: 10px;
-    box-shadow: var(--shadow-hero);
-  }
-
-  .more-btn__label {
-    display: none;
-  }
-
-  .more-btn__value {
-    font-size: 11px;
-  }
-
-  .tab-divider {
-    margin: 0 2px;
-  }
-
-  /* Hide sort pills on mobile — move to second row */
-  .sort-pills {
-    padding: 6px 12px;
-    border-top: 1px solid var(--border);
-    gap: 6px;
-  }
-
-  .sort-pill {
-    min-height: 32px;
-    padding: 4px 10px;
-    font-size: 10px;
-  }
-
-  .cache-badge {
-    min-height: 32px;
-  }
-
-  /* Collection tabs */
-  .coll-tabs {
-    gap: 5px;
-  }
-
-  .coll-tab {
-    min-height: 32px;
-    padding: 4px 10px;
-    font-size: 10px;
-  }
-
-  /* Feed */
-  .feed {
-    padding: 0 16px;
-    gap: 20px;
-  }
-
-  /* Hero card */
-  .card--hero {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto;
-    border-radius: var(--radius-md);
-  }
-
-  .card__img-wrap--hero {
-    aspect-ratio: 16 / 9;
-    min-height: 0;
-  }
-
-  .card__body--hero {
-    border-left: none;
-    border-top: 1px solid var(--border);
-    padding: 20px 18px;
-  }
-
-  .card__title--hero {
-    font-size: 20px;
-    line-height: 1.18;
-  }
-
-  /* Ensure Read button stays visible in dark mode on hero */
-  .read-btn {
-    background: var(--accent);
-    color: var(--on-accent);
-  }
-
-  /* Grid cards */
-  /* Grid cards — 1 column on mobile */
-  .news-grid {
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }
-
-  .card--grid .card__img-wrap {
-    aspect-ratio: 16 / 9;
-    height: auto;
-  }
-
-  .card__body {
-    padding: 14px 14px 12px;
-  }
-
-  .card__title {
-    font-size: 16px;
-  }
-
-  .card__desc--grid {
-    line-clamp: 10;
-    display: -webkit-box;
-    -webkit-line-clamp: 10;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-
-  .card__source {
-    margin-bottom: 10px;
-  }
-
-  .card__actions {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  /* Buttons — ensure 44px touch targets on hero */
-  .read-btn {
-    min-height: 44px;
-  }
-
-  .icon-btn {
-    min-height: 44px;
-    min-width: 44px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
   /* Overlay */
   .overlay {
     padding: 0;

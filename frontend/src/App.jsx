@@ -3,12 +3,17 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import './App.css'
 import './edition.css'
 import useFeed from './lib/useFeed'
-import useAuth, { accountRequest } from './lib/useAuth'
+import useAuth, { accountRequest, authenticatedFetch } from './lib/useAuth'
 import getSupabaseClient from './lib/supabase'
+import { API_BASE_URL as API } from './lib/api'
+import { Capacitor } from '@capacitor/core'
+import { PushNotifications } from '@capacitor/push-notifications'
+import { App as CapacitorApp } from '@capacitor/app'
+import { Browser } from '@capacitor/browser'
+import { StatusBar, Style } from '@capacitor/status-bar'
 import AuthModal from './AuthModal'
-import { Search, Sun, Moon, RefreshCw, ArrowUpRight, Bookmark, Newspaper } from 'lucide-react'
+import { Search, Sun, Moon, RefreshCw, ArrowUpRight, Bookmark, Newspaper, Bell, BellRing, Settings, LogOut, LogIn, Share2, Check, Trash2, Heart } from 'lucide-react'
 
-const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 const REFRESH_INTERVAL = 3 * 60 * 1000 // Poll for fresh stories every 3 minutes
 
 // ── Primary tabs (always visible) ────────────────────────────────────────────
@@ -64,14 +69,32 @@ function decodeVapidPublicKey(value) {
   return Uint8Array.from(raw, character => character.charCodeAt(0))
 }
 
+function isAppleMobile() {
+  return typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
+}
+
+function pushUnsupportedMessage() {
+  return isAppleMobile()
+    ? 'Add to Home Screen first, then enable here.'
+    : 'Notifications are not supported by this browser or page context.'
+}
+
 // ── Toast ─────────────────────────────────────────────────────────────────────
 let _toastId = 0
 function useToasts() {
   const [toasts, setToasts] = useState([])
+  const recent = useRef(new Map())
   const add = useCallback((message, type = 'info', duration = 3500) => {
+    const key = `${type}:${message}`
+    if (recent.current.has(key)) return
     const id = ++_toastId
+    recent.current.set(key, id)
     setToasts(p => [...p, { id, message, type }])
-    setTimeout(() => setToasts(p => p.filter(t => t.id !== id)), duration)
+    setTimeout(() => {
+      recent.current.delete(key)
+      setToasts(p => p.filter(t => t.id !== id))
+    }, duration)
   }, [])
   const remove = useCallback(id => setToasts(p => p.filter(t => t.id !== id)), [])
   return { toasts, addToast: add, removeToast: remove }
@@ -215,10 +238,11 @@ function CollectionModal({ collections, onSelect, onCreateNew, onClose }) {
   )
 }
 
-function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
+function PreferencesModal({ preferences, isOnboarding, onSave, onClose, onEnablePush, onDisablePush, pushStatus, pushMessage, pushEnabling }) {
   const dialogRef = useRef(null)
   const [selected, setSelected] = useState(preferences.interests || [])
   const [allowUnverified, setAllowUnverified] = useState(Boolean(preferences.allow_unverified_push))
+  const [step, setStep] = useState(1)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -232,12 +256,13 @@ function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
       ? current.filter(value => value !== interest)
       : [...current, interest])
   }
-  const save = async interests => {
-    if (saving) return
+  const save = async (interests, onboardingComplete = true) => {
+    if (saving || (isOnboarding && step === 1 && interests.length === 0)) return
     setSaving(true)
     setError('')
     try {
-      await onSave({ interests, allow_unverified_push: allowUnverified })
+      await onSave({ interests, allow_unverified_push: allowUnverified, onboarding_complete: onboardingComplete })
+      if (isOnboarding && !onboardingComplete) setStep(2)
     } catch (saveError) {
       setError(saveError.message || 'Could not save your preferences.')
     } finally {
@@ -248,7 +273,7 @@ function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
   return (
     <div className="overlay overlay--save" onClick={() => !saving && onClose()}>
       <section
-        className="collection-modal preferences-modal"
+        className={`collection-modal preferences-modal ${isOnboarding ? 'preferences-modal--onboarding' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="preferences-title"
@@ -265,11 +290,13 @@ function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
         }}
       >
         <div className="collection-modal__header">
-          <span id="preferences-title">{isOnboarding ? 'Make UpFeed yours' : 'Your interests'}</span>
+          <span id="preferences-title">{isOnboarding ? (step === 1 ? 'Pick your interests' : 'Get alerts') : 'Settings'}</span>
           <button type="button" className="close-x" aria-label="Close preferences" onClick={() => !saving && onClose()}>✕</button>
         </div>
         <div className="preferences-modal__content">
-          <p className="preferences-modal__intro">Choose what you care about. Other categories will still appear in your feed.</p>
+          {(!isOnboarding || step === 1) ? <>
+          {!isOnboarding && <h2 className="settings-section-title">My interests</h2>}
+          <p className="preferences-modal__intro">Choose at least one topic. Other categories will still appear in your feed.</p>
           <div className="interest-options" aria-label="Choose your interests">
             {INTEREST_OPTIONS.map(option => (
               <button
@@ -284,7 +311,7 @@ function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
               </button>
             ))}
           </div>
-          <label className="unverified-interest">
+          {!isOnboarding && <label className="unverified-interest">
             <input
               type="checkbox"
               checked={allowUnverified}
@@ -292,18 +319,31 @@ function PreferencesModal({ preferences, isOnboarding, onSave, onClose }) {
               onChange={event => setAllowUnverified(event.target.checked)}
             />
             <span>Allow push notifications for unverified articles</span>
-          </label>
+          </label>}
+          {!isOnboarding && <div className="settings-notifications">
+            <div><h3>Notifications</h3><p className="notification-status">Status: <strong>{pushStatus}</strong></p>
+              {pushMessage && <p className="push-message" role="status">{pushMessage}</p>}</div>
+            <button type="button" className={`notification-toggle ${pushStatus === 'On' ? 'is-on' : ''}`} role="switch" aria-checked={pushStatus === 'On'} disabled={pushEnabling} onClick={pushStatus === 'On' ? onDisablePush : onEnablePush}>{pushStatus === 'On' ? 'Turn off' : 'Turn on'}</button>
+          </div>}
           {error && <p className="auth-error" role="alert">{error}</p>}
           <div className="preferences-modal__actions">
-            {isOnboarding && (
-              <button type="button" className="auth-switch" disabled={saving} onClick={() => save([])}>
-                Skip for now
-              </button>
-            )}
-            <button type="button" className="auth-submit" disabled={saving} onClick={() => save(selected)}>
-              {saving ? 'Saving…' : 'Save preferences'}
+            <button type="button" className="auth-submit" disabled={saving || (isOnboarding && selected.length === 0)} onClick={() => save(selected, !isOnboarding)}>
+              {saving ? 'Saving…' : isOnboarding ? 'Continue' : 'Save preferences'}
             </button>
           </div>
+          </> : <div className="onboarding-alerts">
+            <p className="preferences-modal__intro">Get a quiet heads-up when important stories match your interests, so you can catch up without checking your feed.</p>
+            <div className="notification-status" role="status">Notifications: <strong>{pushStatus}</strong></div>
+            {pushMessage && <p className="push-message" role="status">{pushMessage}</p>}
+            {error && <p className="auth-error" role="alert">{error}</p>}
+            <div className="preferences-modal__actions">
+              <button type="button" className="auth-switch" disabled={saving || pushEnabling} onClick={() => save(selected, true)}>Maybe later</button>
+              <button type="button" className="auth-submit" disabled={saving || pushEnabling} onClick={async () => {
+                const enabled = await onEnablePush()
+                if (enabled) await save(selected, true)
+              }}>{pushEnabling ? 'Enabling…' : 'Enable notifications'}</button>
+            </div>
+          </div>}
         </div>
       </section>
     </div>
@@ -323,6 +363,9 @@ export default function App() {
   const [authOpen, setAuthOpen] = useState(false)
   const [preferencesOpen, setPreferencesOpen] = useState(false)
   const [pushEnabling, setPushEnabling] = useState(false)
+  const [pushStatus, setPushStatus] = useState('Off')
+  const [pushMessage, setPushMessage] = useState('')
+  const nativeDeviceToken = useRef(null)
   const [preferencesState, setPreferencesState] = useState({ userId: null, data: EMPTY_PREFERENCES, loaded: false })
   const [pendingSave, setPendingSave] = useState(null)
   const [library, setLibrary] = useState({ userId: null, collections: [], bookmarks: [] })
@@ -365,6 +408,7 @@ export default function App() {
   const [factchecksByUrl, setFactchecksByUrl] = useState({})
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMenuStyle, setMoreMenuStyle] = useState(null)
+  const [headerCompact, setHeaderCompact] = useState(false)
 
   // Translation states per-article: { [articleId]: { loading, text } }
   const [translations, setTranslations] = useState({})
@@ -376,14 +420,23 @@ export default function App() {
   const sentinelRef = useRef(null)   // infinite scroll sentinel
   const readerRequest = useRef(0)
 
+  useEffect(() => {
+    const onExpired = () => {
+      setAuthOpen(true)
+      addToast('Your session expired. Please sign in again.', 'error', 6000)
+    }
+    window.addEventListener('upfeed-session-expired', onExpired)
+    return () => window.removeEventListener('upfeed-session-expired', onExpired)
+  }, [addToast])
+
   const isSavedView = activeTab === 'saved'
   const activeTabLabel = ALL_TABS.find(t => t.slug === activeTab)?.label || activeTab
   const userId = user?.id
   const pushSupported = typeof window !== 'undefined'
-    && window.isSecureContext
-    && 'serviceWorker' in navigator
-    && 'PushManager' in window
-    && 'Notification' in window
+    && (Capacitor.isNativePlatform() || (window.isSecureContext
+      && typeof Notification !== 'undefined'
+      && typeof PushManager !== 'undefined'
+      && 'serviceWorker' in navigator))
   const preferencesLoaded = !userId || (preferencesState.userId === userId && preferencesState.loaded)
   const userPreferences = userId && preferencesState.userId === userId
     ? preferencesState.data
@@ -401,7 +454,7 @@ export default function App() {
           onboarding_complete: Boolean(data.onboarding_complete),
         }
         setPreferencesState({ userId, data: next, loaded: true })
-        setPreferencesOpen(!next.onboarding_complete)
+        setPreferencesOpen(!next.onboarding_complete && !next.interests.length)
       })
       .catch(error => {
         if (!active) return
@@ -412,6 +465,48 @@ export default function App() {
       })
     return () => { active = false }
   }, [userId, addToast])
+
+  useEffect(() => {
+    let active = true
+    const readStatus = async () => {
+      if (!userId) { setPushStatus('Off'); return }
+      if (Capacitor.isNativePlatform()) return
+      if (typeof Notification === 'undefined' || !('serviceWorker' in navigator) || typeof PushManager === 'undefined') {
+        setPushStatus('Off')
+        return
+      }
+      if (Notification.permission === 'denied') { setPushStatus('Blocked'); return }
+      try {
+        const registration = await navigator.serviceWorker.getRegistration()
+        const subscription = await registration?.pushManager?.getSubscription()
+        if (active) setPushStatus(subscription ? 'On' : 'Off')
+      } catch {
+        if (active) setPushStatus('Off')
+      }
+    }
+    readStatus()
+    return () => { active = false }
+  }, [userId])
+
+  useEffect(() => {
+    let active = true
+    if (!userId || !Capacitor.isNativePlatform()) return () => { active = false }
+    PushNotifications.checkPermissions()
+      .then(permission => {
+        if (!active) return
+        if (permission.receive === 'denied') { setPushStatus('Blocked'); return }
+        return accountRequest('/api/fcm-devices', { expectedUserId: userId })
+          .then(data => { if (active) setPushStatus(data.enabled ? 'On' : 'Off') })
+      })
+      .catch(() => { if (active) setPushStatus('Off') })
+    return () => { active = false }
+  }, [userId])
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    StatusBar.setStyle({ style: darkMode ? Style.Light : Style.Dark }).catch(() => {})
+    StatusBar.setBackgroundColor({ color: darkMode ? '#141412' : '#f7f5ef' }).catch(() => {})
+  }, [darkMode])
 
   // ── Theme sync (system default on first load, persist user toggle) ──
   useEffect(() => {
@@ -455,6 +550,13 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    const onScroll = () => setHeaderCompact(window.scrollY > 24)
+    window.addEventListener('scroll', onScroll, { passive: true })
+    onScroll()
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
+
+  useEffect(() => {
     if (!moreOpen || !moreButtonRef.current) return
     const rect = moreButtonRef.current.getBoundingClientRect()
     setMoreMenuStyle({
@@ -469,7 +571,7 @@ export default function App() {
     : isSavedView ? `/api/bookmarks${activeColl !== null ? `?collection_id=${activeColl}` : ''}`
       : `/api/news/${activeTab}?sort=${sortMode}&limit=20`
   const { articles: displayArticles, loading, loadingMore, hasMore, error: feedError,
-    updatedAt, fromCache, refresh, loadMore } = useFeed(feedPath, isSavedView && !searchActive ? session?.access_token : null, !isSavedView || searchActive || Boolean(user))
+    updatedAt, fromCache, refresh, loadMore } = useFeed(feedPath, isSavedView && !searchActive ? session?.access_token : null, !isSavedView || searchActive || Boolean(user), userId)
   const displayArticlesRef = useRef(displayArticles)
   useEffect(() => {
     displayArticlesRef.current = displayArticles
@@ -478,12 +580,11 @@ export default function App() {
     const controller = new AbortController()
     const loadFactchecks = async () => {
       try {
-        const response = await fetch(`${API}/articles?page=1&limit=100`, {
+        const response = session?.access_token
+          ? await authenticatedFetch('/articles?page=1&limit=100', {
           signal: controller.signal,
-          headers: session?.access_token
-            ? { Authorization: `Bearer ${session.access_token}` }
-            : {},
-        })
+          }, userId)
+          : await fetch(`${API}/articles?page=1&limit=100`, { signal: controller.signal })
         const result = await response.json()
         if (!response.ok || result.status !== 'success') {
           throw new Error(result.detail || 'Could not load fact-checks.')
@@ -505,33 +606,102 @@ export default function App() {
     }
     loadFactchecks()
     return () => controller.abort()
-  }, [session?.access_token])
+  }, [session?.access_token, userId])
   const freshAvailable = freshScope === feedPath && !isSavedView && !searchActive
   const fetchNews = () => { setFreshScope(null); return refresh() }
   const saveUserPreferences = async next => {
     const saved = await accountRequest('/api/preferences', {
       method: 'PUT',
       expectedUserId: userId,
-      body: JSON.stringify({ ...next, onboarding_complete: true }),
+      body: JSON.stringify({ ...next, onboarding_complete: Boolean(next.onboarding_complete) }),
     })
     setPreferencesState({ userId, data: saved, loaded: true })
-    setPreferencesOpen(false)
-    addToast('Your preferences are saved.', 'success')
+    if (saved.onboarding_complete) {
+      setPreferencesOpen(false)
+      addToast('Your preferences are saved.', 'success')
+    }
   }
   const enablePushNotifications = async () => {
+    if (Capacitor.isNativePlatform()) {
+      setPushMessage('')
+      setPushEnabling(true)
+      let registrationListener
+      let errorListener
+      let timeoutId
+      try {
+        let permission = await PushNotifications.checkPermissions()
+        if (permission.receive !== 'granted') permission = await PushNotifications.requestPermissions()
+        if (permission.receive !== 'granted') {
+          setPushStatus(permission.receive === 'denied' ? 'Blocked' : 'Off')
+          setPushMessage(permission.receive === 'denied'
+            ? 'Notifications are blocked. Allow them in Android Settings → Apps → UpFeed → Notifications.'
+            : 'Notification permission was not granted. You can try again anytime.')
+          return false
+        }
+        const registered = new Promise(resolve => {
+          registrationListener = PushNotifications.addListener('registration', async token => {
+            try {
+              await accountRequest('/api/fcm-devices', {
+                method: 'POST', expectedUserId: userId,
+                body: JSON.stringify({ token: token.value, platform: 'android' }),
+              })
+              nativeDeviceToken.current = token.value
+              setPushStatus('On')
+              setPushMessage('Notifications are enabled on this device.')
+              resolve(true)
+            } catch (error) {
+              setPushMessage(error.message || 'Could not save this device registration.')
+              resolve(false)
+            }
+          })
+          errorListener = PushNotifications.addListener('registrationError', error => {
+            setPushMessage(error?.error || 'Android could not register this device for notifications.')
+            resolve(false)
+          })
+        })
+        await PushNotifications.register()
+        const timeout = new Promise(resolve => {
+          timeoutId = window.setTimeout(() => {
+            setPushMessage('Android did not return a device token. Check Firebase setup and try again.')
+            resolve(false)
+          }, 15000)
+        })
+        return await Promise.race([registered, timeout])
+      } catch (error) {
+        setPushMessage(error.message || 'Could not enable Android notifications.')
+        return false
+      } finally {
+        clearTimeout(timeoutId)
+        registrationListener?.then(listener => listener.remove())
+        errorListener?.then(listener => listener.remove())
+        setPushEnabling(false)
+      }
+    }
     const publicKey = import.meta.env.VITE_VAPID_PUBLIC_KEY
     if (!pushSupported) {
-      addToast('Push notifications are not supported in this browser or context.', 'error')
-      return
+      setPushMessage(pushUnsupportedMessage())
+      return false
     }
     if (!publicKey) {
-      addToast('Set VITE_VAPID_PUBLIC_KEY in the frontend environment first.', 'error')
-      return
+      setPushMessage('Notifications are not configured: VITE_VAPID_PUBLIC_KEY is missing.')
+      return false
     }
+    setPushMessage('')
+    // Keep the permission request directly in the user click handler.
+    const permissionRequest = Notification.requestPermission()
     setPushEnabling(true)
     try {
-      const permission = await Notification.requestPermission()
-      if (permission !== 'granted') throw new Error('Allow notifications in your browser to continue.')
+      const permission = await permissionRequest
+      if (permission === 'denied') {
+        setPushStatus('Blocked')
+        setPushMessage('Notifications are blocked. Allow them in your browser’s site settings, then try again.')
+        return false
+      }
+      if (permission !== 'granted') {
+        setPushStatus('Off')
+        setPushMessage('Notification permission was not granted. You can try again anytime.')
+        return false
+      }
       const registration = await navigator.serviceWorker.register('/service-worker.js')
       const existing = await registration.pushManager.getSubscription()
       const subscription = existing || await registration.pushManager.subscribe({
@@ -545,12 +715,42 @@ export default function App() {
         expectedUserId: userId,
         body: JSON.stringify({ endpoint: subscription.endpoint, keys }),
       })
-      addToast('Notifications are enabled.', 'success')
+      setPushStatus('On')
+      setPushMessage('Notifications are enabled.')
+      return true
     } catch (error) {
-      addToast(error.message || 'Could not enable notifications.', 'error')
+      setPushMessage(error.message || 'Could not enable notifications.')
+      return false
     } finally {
       setPushEnabling(false)
     }
+  }
+  const disablePushNotifications = async () => {
+    setPushEnabling(true)
+    setPushMessage('')
+    try {
+      if (Capacitor.isNativePlatform()) {
+        await accountRequest('/api/fcm-devices', { method: 'DELETE', expectedUserId: userId })
+        nativeDeviceToken.current = null
+        setPushStatus('Off')
+        setPushMessage('Notifications are off for this account on this device.')
+        return
+      }
+      const registration = await navigator.serviceWorker.getRegistration()
+      const subscription = await registration?.pushManager?.getSubscription()
+      if (subscription) {
+        const keys = subscription.toJSON().keys
+        await accountRequest('/api/push-subscriptions', {
+          method: 'DELETE', expectedUserId: userId,
+          body: JSON.stringify({ endpoint: subscription.endpoint, keys }),
+        })
+        await subscription.unsubscribe()
+      }
+      setPushStatus(typeof Notification !== 'undefined' && Notification.permission === 'denied' ? 'Blocked' : 'Off')
+      setPushMessage('Notifications are off.')
+    } catch (error) {
+      setPushMessage(error.message || 'Could not turn off notifications.')
+    } finally { setPushEnabling(false) }
   }
   const runSearch = q => {
     if (!q.trim()) return
@@ -620,6 +820,10 @@ export default function App() {
   }
   const signOut = async () => {
     try {
+      if (Capacitor.isNativePlatform() && userId) {
+        try { await accountRequest('/api/fcm-devices', { method: 'DELETE', expectedUserId: userId }) }
+        catch { addToast('Could not remove this device’s notification registration.', 'error') }
+      }
       const client = await getSupabaseClient()
       const { error } = await client.auth.signOut({ scope: 'local' })
       if (error) throw error
@@ -714,7 +918,7 @@ export default function App() {
   }
 
   // ── Reader ──
-  const handleRead = async article => {
+  const handleRead = useCallback(async article => {
     const url = article.url
     setReaderArticle(article)
     setReaderImageFailed(false)
@@ -748,9 +952,74 @@ export default function App() {
       if (requestId !== readerRequest.current) return
       setReaderData(fallback)
     }
-  }
+  }, [])
 
-  const closeReader = () => { ++readerRequest.current; setIsReading(false); setReaderArticle(null); setVerdictDetailsOpen(false); stopSpeech(); setIsSpeaking(false); setReaderHindi(null); }
+  const closeReader = () => { ++readerRequest.current; setIsReading(false); setReaderArticle(null); setReaderUrl(null); setReaderData(null); setVerdictDetailsOpen(false); stopSpeech(); setIsSpeaking(false); setReaderHindi(null); }
+
+  const handleReadRef = useRef(handleRead)
+  useEffect(() => { handleReadRef.current = handleRead }, [handleRead])
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    let receivedListener
+    let actionListener
+    PushNotifications.addListener('pushNotificationReceived', notification => {
+      if (notification.body) addToast(notification.body, 'info')
+    }).then(listener => { receivedListener = listener })
+    PushNotifications.addListener('pushNotificationActionPerformed', event => {
+      const url = event.notification.data?.url
+      if (typeof url !== 'string' || !/^https:\/\//i.test(url)) return
+      const existing = displayArticlesRef.current.find(article => article.url === url)
+      handleReadRef.current(existing || {
+        url,
+        title: event.notification.title || 'UpFeed story',
+        description: event.notification.body || '',
+      })
+    }).then(listener => { actionListener = listener })
+    return () => {
+      receivedListener?.remove()
+      actionListener?.remove()
+    }
+  }, [addToast])
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    let listener
+    let callbackListener
+    CapacitorApp.addListener('appUrlOpen', async ({ url }) => {
+      if (typeof url !== 'string' || !url.startsWith('com.upendra.upfeed://login-callback')) return
+      try {
+        const callback = new URL(url)
+        const client = await getSupabaseClient()
+        if (!client) throw new Error('Sign-in is not configured yet.')
+        const code = callback.searchParams.get('code')
+        const tokenHash = callback.searchParams.get('token_hash')
+        const type = callback.searchParams.get('type')
+        const result = code
+          ? await client.auth.exchangeCodeForSession(code)
+          : tokenHash && type ? await client.auth.verifyOtp({ token_hash: tokenHash, type }) : null
+        if (result?.error) throw result.error
+        if (!result?.data?.session) throw new Error('The sign-in link could not be completed. Please try again.')
+        setAuthOpen(false)
+        if (callback.searchParams.has('welcome')) setShowWelcome(true)
+      } catch (error) {
+        addToast(error.message || 'Could not finish sign-in.', 'error')
+      } finally {
+        await Browser.close().catch(() => {})
+      }
+    }).then(handle => { callbackListener = handle })
+    CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+      if (readerUrl || isReading) closeReader()
+      else if (authOpen) { setAuthOpen(false); setPendingSave(null) }
+      else if (preferencesOpen) setPreferencesOpen(false)
+      else if (collPickerFor) setCollPickerFor(null)
+      else if (pendingSave) setPendingSave(null)
+      else if (moreOpen) setMoreOpen(false)
+      else if (canGoBack && window.history.length > 1) window.history.back()
+      else CapacitorApp.exitApp()
+    }).then(handle => { listener = handle })
+    return () => { listener?.remove(); callbackListener?.remove() }
+  }, [readerUrl, isReading, authOpen, preferencesOpen, collPickerFor, pendingSave, moreOpen, addToast])
 
   const handleTranslateReader = async () => {
     if (readerHindi) {
@@ -843,16 +1112,21 @@ export default function App() {
       {user && preferencesLoaded && preferencesOpen && (
         <PreferencesModal
           preferences={userPreferences}
-          isOnboarding={!userPreferences.onboarding_complete}
+          isOnboarding={!userPreferences.onboarding_complete && !userPreferences.interests.length}
           onSave={saveUserPreferences}
           onClose={() => setPreferencesOpen(false)}
+          onEnablePush={enablePushNotifications}
+          onDisablePush={disablePushNotifications}
+          pushStatus={pushStatus}
+          pushMessage={pushMessage}
+          pushEnabling={pushEnabling}
         />
       )}
       {authOpen && !user && <AuthModal configured={configured}
         onClose={() => { setAuthOpen(false); setPendingSave(null) }}
         onSuccess={() => setAuthOpen(false)} />}
       {/* Header */}
-      <header className="site-header">
+      <header className={`site-header ${headerCompact ? 'site-header--compact' : ''}`}>
         <div className="header-top">
           <div className="header-logo">
             <span className="logo-mark">UP</span>
@@ -862,8 +1136,6 @@ export default function App() {
             </div>
           </div>
           <div className="header-controls">
-            {user ? <div className="account-controls"><span title={user.email}>{user.email}</span><button disabled={!preferencesLoaded} onClick={() => setPreferencesOpen(true)}>Settings</button><button disabled={!preferencesLoaded || pushEnabling || !pushSupported} title={!pushSupported ? 'Push notifications require a supported browser and secure context.' : undefined} onClick={enablePushNotifications}>{pushEnabling ? 'Enabling…' : 'Enable notifications'}</button><button onClick={signOut}>Sign out</button></div>
-              : <button className="account-button" disabled={authLoading} onClick={() => setAuthOpen(true)}>{authLoading ? 'Loading account…' : 'Sign in'}</button>}
             <div className="search-wrap">
               <input aria-label="Search stories" className="search-input" placeholder="Search stories…"
                 value={searchQuery}
@@ -874,51 +1146,96 @@ export default function App() {
                 }}
               />
               {searchQuery && <button aria-label="Clear search" className="search-clear" onClick={() => { setSearchQuery(''); setSearchActive(false) }}>×</button>}
-              <button className="search-icon" aria-label="Submit search" onClick={() => runSearch(searchQuery)}><Search size={18} /></button>
+              <button className="search-icon" aria-label="Submit search" onClick={() => runSearch(searchQuery)}><Search size={17} /></button>
             </div>
-            <button aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"} className="theme-toggle" onClick={toggleTheme}>
-              {darkMode ? <Sun size={19} /> : <Moon size={19} />}
-            </button>
+            <div className="header-action-group">
+              {user ? (
+                <div className="account-controls">
+                  <span className="account-email" title={user.email}>{user.email}</span>
+                  <button
+                    type="button"
+                    className={`header-icon-btn ${pushStatus === 'On' ? 'is-active' : ''}`}
+                    disabled={!preferencesLoaded || pushEnabling}
+                    aria-pressed={pushStatus === 'On'}
+                    aria-label={pushEnabling ? 'Updating notifications' : pushStatus === 'On' ? 'Notifications on (click to turn off)' : 'Enable notifications'}
+                    title={pushEnabling ? 'Updating…' : pushStatus === 'On' ? 'Notifications on' : 'Enable notifications'}
+                    onClick={pushStatus === 'On' ? disablePushNotifications : enablePushNotifications}
+                  >
+                    {pushStatus === 'On' ? <BellRing size={17} /> : <Bell size={17} />}
+                    {pushStatus === 'On' && <span className="header-icon-dot" aria-hidden="true" />}
+                  </button>
+                  <button
+                    type="button"
+                    className="header-icon-btn"
+                    disabled={!preferencesLoaded}
+                    aria-label="Settings"
+                    title="Settings"
+                    onClick={() => setPreferencesOpen(true)}
+                  >
+                    <Settings size={17} />
+                  </button>
+                  <button
+                    type="button"
+                    className="header-icon-btn"
+                    aria-label="Sign out"
+                    title={user.email ? `Sign out (${user.email})` : 'Sign out'}
+                    onClick={signOut}
+                  >
+                    <LogOut size={17} />
+                  </button>
+                </div>
+              ) : (
+                <button type="button" className="account-button" disabled={authLoading} onClick={() => setAuthOpen(true)}>
+                  <LogIn size={15} aria-hidden="true" />
+                  <span>{authLoading ? 'Loading…' : 'Sign in'}</span>
+                </button>
+              )}
+              <button aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"} title={darkMode ? "Switch to light theme" : "Switch to dark theme"} className="theme-toggle header-icon-btn" onClick={toggleTheme}>
+                {darkMode ? <Sun size={17} /> : <Moon size={17} />}
+              </button>
+            </div>
           </div>
         </div>
 
         <nav className="genre-tabs">
-          {PRIMARY_TABS.map(t => (
-            <button key={t.slug} className={`tab-btn ${activeTab === t.slug && !searchActive ? 'active' : ''}`}
-              onClick={() => switchTab(t.slug)}>{t.label}</button>
-          ))}
+          <div className="genre-tabs__categories">
+            {PRIMARY_TABS.map(t => (
+              <button key={t.slug} className={`tab-btn ${activeTab === t.slug && !searchActive ? 'active' : ''}`}
+                onClick={() => switchTab(t.slug)}>{t.label}</button>
+            ))}
 
-          {/* More dropdown */}
-          <div className="more-dropdown" ref={moreRef}>
-            <button
-              ref={moreButtonRef}
-              className={`tab-btn more-btn ${MORE_TABS.some(t => t.slug === activeTab) && !searchActive ? 'active' : ''}`}
-              onClick={() => setMoreOpen(o => !o)}
-            >
-              <span className="more-btn__label">More</span>
-              <span className="more-btn__value">{MORE_TABS.some(t => t.slug === activeTab) ? activeTabLabel : 'Select'}</span>
-              <span className="more-btn__caret">▾</span>
-            </button>
-            {moreOpen && (
-              <div className="more-menu" style={moreMenuStyle || undefined}>
-                {MORE_TABS.map(t => (
-                  <button key={t.slug} className={`more-item ${activeTab === t.slug ? 'active' : ''}`}
-                    onClick={() => switchTab(t.slug)}>{t.label}</button>
-                ))}
-              </div>
-            )}
+            {/* More dropdown */}
+            <div className="more-dropdown" ref={moreRef}>
+              <button
+                ref={moreButtonRef}
+                className={`tab-btn more-btn ${MORE_TABS.some(t => t.slug === activeTab) && !searchActive ? 'active' : ''}`}
+                onClick={() => setMoreOpen(o => !o)}
+              >
+                <span className="more-btn__label">More</span>
+                <span className="more-btn__value">{MORE_TABS.some(t => t.slug === activeTab) ? activeTabLabel : 'Select'}</span>
+                <span className="more-btn__caret">▾</span>
+              </button>
+              {moreOpen && (
+                <div className="more-menu" style={moreMenuStyle || undefined}>
+                  {MORE_TABS.map(t => (
+                    <button key={t.slug} className={`more-item ${activeTab === t.slug ? 'active' : ''}`}
+                      onClick={() => switchTab(t.slug)}>{t.label}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="tab-divider" />
+
+            {/* Saved */}
+            <button className={`tab-btn tab-saved ${isSavedView && !searchActive ? 'active' : ''}`}
+              onClick={() => switchTab('saved')}><Bookmark size={14} /> Saved</button>
           </div>
-
-          <div className="tab-divider" />
-
-          {/* Saved */}
-          <button className={`tab-btn tab-saved ${isSavedView && !searchActive ? 'active' : ''}`}
-            onClick={() => switchTab('saved')}><Bookmark size={14} /> Saved</button>
 
           {/* Sort pills */}
           {!isSavedView && !searchActive && (
             <>
-              <div className="tab-divider" />
+              <div className="tab-divider tab-divider--sort" />
               <div className="sort-pills">
                 {['latest', 'hot', 'trending', 'top'].map(s => (
                   <button key={s} className={`sort-pill ${sortMode === s ? 'active' : ''}`}
@@ -934,14 +1251,13 @@ export default function App() {
                   Verified only
                 </button>
               </div>
-
             </>
           )}
 
           {/* Collection filter tabs in saved view */}
           {isSavedView && (
             <>
-              <div className="tab-divider" />
+              <div className="tab-divider tab-divider--sort" />
               <div className="coll-tabs">
                 <button className={`coll-tab ${activeColl === null ? 'active' : ''}`} onClick={() => setActiveColl(null)}>All</button>
                 {collections.map(c => (
@@ -1061,6 +1377,12 @@ export default function App() {
       )}
 
       <footer className="site-footer"><span><strong>UpFeed</strong> / Stay curious.</span><span>Read a little. Understand more.</span><button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>Back to top ↑</button></footer>
+      <nav className="mobile-tab-bar" aria-label="Main navigation">
+        <button type="button" className={!isSavedView ? 'active' : ''} aria-current={!isSavedView ? 'page' : undefined} onClick={() => switchTab('technology')}><Newspaper size={19} strokeWidth={1.9} /><span>Feed</span></button>
+        <button type="button" className={isSavedView ? 'active' : ''} aria-current={isSavedView ? 'page' : undefined} onClick={() => switchTab('saved')}><Bookmark size={19} strokeWidth={1.9} /><span>Saved</span></button>
+        <button type="button" onClick={() => { if (!user) setAuthOpen(true); else setPreferencesOpen(true) }}><Heart size={19} strokeWidth={1.9} /><span>Interests</span></button>
+        <button type="button" onClick={() => { if (!user) setAuthOpen(true); else setPreferencesOpen(true) }}><Settings size={19} strokeWidth={1.9} /><span>Settings</span></button>
+      </nav>
       {/* Collection picker */}
       {user && (collPickerFor || pendingSave) && (
         <CollectionModal collections={collections}
@@ -1249,22 +1571,24 @@ function ArticleCard({ article, hero, isSavedView, busyIds, savedUrls, translati
           {displayDesc && <p className="card__desc">{displayDesc}</p>}
           <div className="story-meta"><span className="card__source">{article.source || 'Saved story'}</span>{published && <time dateTime={published.toISOString()} title={published.toLocaleString()}>{published.toLocaleDateString([], { month: 'short', day: 'numeric' })} · {published.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}</div>
           <div className="card__actions">
-            <a className="source-link" href={article.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} aria-label="Open original article"><ArrowUpRight size={16} /></a>
-            <button className="read-btn">Read & Summarize →</button>
+            <button type="button" className="read-btn" onClick={e => { e.stopPropagation(); onRead(article) }}>Read & Summarize →</button>
+            <a className="source-link" href={article.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} aria-label="Open original article" title="Open original article"><ArrowUpRight size={16} /></a>
             <button
+              type="button"
               className={`icon-btn icon-btn--translate ${isTranslated ? 'icon-btn--translated' : ''}`}
               onClick={handleTranslateClick}
               disabled={isTranslating}
               title={isTranslated ? 'Show original' : 'Translate to Hindi'}
+              aria-label={isTranslated ? 'Show original' : 'Translate to Hindi'}
             >
               {isTranslating ? '…' : isTranslated ? 'A' : 'अ'}
             </button>
             {isSavedView ? (
-              <button className="icon-btn icon-btn--remove" onClick={e => { e.stopPropagation(); onRemove(article.id) }} disabled={isBusy}>{isBusy ? '…' : '✕ Remove'}</button>
+              <button type="button" className="icon-btn icon-btn--remove" onClick={e => { e.stopPropagation(); onRemove(article.id) }} disabled={isBusy} aria-label="Remove saved story" title="Remove from saved"><Trash2 size={15} /></button>
             ) : (
               <>
-                <button className="icon-btn" onClick={e => { e.stopPropagation(); onSave(article) }} disabled={isBusy} title={isBookmarked ? "Saved — change collection" : "Save story"} aria-label={isBookmarked ? "Saved — change collection" : "Save story"} aria-pressed={isBookmarked}>{isBusy ? '…' : isBookmarked ? '✓' : '⊙'}</button>
-                <button className="icon-btn" onClick={e => { e.stopPropagation(); onShare(article) }} title="Share">↗</button>
+                <button type="button" className="icon-btn" onClick={e => { e.stopPropagation(); onSave(article) }} disabled={isBusy} title={isBookmarked ? "Saved — change collection" : "Save story"} aria-label={isBookmarked ? "Saved — change collection" : "Save story"} aria-pressed={isBookmarked}>{isBusy ? '…' : isBookmarked ? <Check size={16} /> : <Bookmark size={15} />}</button>
+                <button type="button" className="icon-btn" onClick={e => { e.stopPropagation(); onShare(article) }} title="Share" aria-label="Share story"><Share2 size={15} /></button>
               </>
             )}
           </div>
@@ -1284,29 +1608,33 @@ function ArticleCard({ article, hero, isSavedView, busyIds, savedUrls, translati
         {displayDesc && <p className="card__desc card__desc--grid">{displayDesc}</p>}
         <div className="story-meta"><span className="card__source">{article.source || 'Saved story'}</span>{published && <time dateTime={published.toISOString()} title={published.toLocaleString()}>{published.toLocaleDateString([], { month: 'short', day: 'numeric' })} · {published.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}</div>
         <div className="card__actions">
-            <a className="source-link" href={article.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} aria-label="Open original article"><ArrowUpRight size={16} /></a>
+          <button type="button" className="read-btn read-btn--compact" onClick={e => { e.stopPropagation(); onRead(article) }}>Read →</button>
+          <a className="source-link" href={article.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} aria-label="Open original article" title="Open original article"><ArrowUpRight size={16} /></a>
           <button
+            type="button"
             className={`icon-btn icon-btn--translate ${isTranslated ? 'icon-btn--translated' : ''}`}
             onClick={handleTranslateClick}
             disabled={isTranslating}
             title={isTranslated ? 'Show original' : 'Translate to Hindi'}
+            aria-label={isTranslated ? 'Show original' : 'Translate to Hindi'}
           >
             {isTranslating ? '…' : isTranslated ? 'A' : 'अ'}
           </button>
           {isSavedView ? (
             <button
-              className="icon-btn icon-btn--remove icon-btn--remove-grid"
+              type="button"
+              className="icon-btn icon-btn--remove"
               aria-label="Remove saved story"
               title="Remove from saved"
               onClick={e => { e.stopPropagation(); onRemove(article.id) }}
               disabled={isBusy}
             >
-              {isBusy ? '…' : '✕ Remove'}
+              {isBusy ? '…' : <Trash2 size={15} />}
             </button>
           ) : (
             <>
-              <button className="icon-btn" onClick={e => { e.stopPropagation(); onSave(article) }} disabled={isBusy} title={isBookmarked ? "Saved — change collection" : "Save story"} aria-label={isBookmarked ? "Saved — change collection" : "Save story"} aria-pressed={isBookmarked}>{isBusy ? '…' : isBookmarked ? '✓' : '⊙'}</button>
-              <button className="icon-btn" onClick={e => { e.stopPropagation(); onShare(article) }} title="Share">↗</button>
+              <button type="button" className="icon-btn" onClick={e => { e.stopPropagation(); onSave(article) }} disabled={isBusy} title={isBookmarked ? "Saved — change collection" : "Save story"} aria-label={isBookmarked ? "Saved — change collection" : "Save story"} aria-pressed={isBookmarked}>{isBusy ? '…' : isBookmarked ? <Check size={16} /> : <Bookmark size={15} />}</button>
+              <button type="button" className="icon-btn" onClick={e => { e.stopPropagation(); onShare(article) }} title="Share" aria-label="Share story"><Share2 size={15} /></button>
             </>
           )}
         </div>

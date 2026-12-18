@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { authenticatedFetch } from './useAuth'
+import { API_BASE_URL as API } from './api'
 
-const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
-
-export default function useFeed(path, accessToken = null, enabled = true) {
+export default function useFeed(path, accessToken = null, enabled = true, userId = null) {
   const scopeKey = `${path}:${accessToken || 'public'}`
   const [state, setState] = useState({ articles: [], loading: true, loadingMore: false, error: '', hasMore: false })
   const request = useRef(null)
@@ -23,9 +23,10 @@ export default function useFeed(path, accessToken = null, enabled = true) {
     setState(prev => ({ ...prev, error: '', loading: !more, loadingMore: more }))
     const timeout = setTimeout(() => controller.abort('timeout'), 45000)
     try {
-      const response = await fetch(`${API}${path}${path.includes('?') ? '&' : '?'}${params}`, {
-        signal: controller.signal, headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
-      })
+      const requestPath = `${path}${path.includes('?') ? '&' : '?'}${params}`
+      const response = accessToken
+        ? await authenticatedFetch(requestPath, { signal: controller.signal }, userId)
+        : await fetch(`${API}${requestPath}`, { signal: controller.signal })
       const result = await response.json()
       if (!response.ok || result.status !== 'success') throw new Error(result.detail || result.message || 'Could not load stories.')
       if (request.current !== controller || scope.current !== path) return
@@ -49,7 +50,7 @@ export default function useFeed(path, accessToken = null, enabled = true) {
       clearTimeout(timeout)
       if (request.current === controller) request.current = null
     }
-  }, [path, accessToken, enabled, scopeKey])
+  }, [path, accessToken, enabled, scopeKey, userId])
 
   useEffect(() => {
     request.current?.abort()

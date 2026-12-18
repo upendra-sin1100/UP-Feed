@@ -23,6 +23,15 @@ class ApiTests(unittest.TestCase):
             wrong = self.client.get('/api/news/world', params={'page': 2, 'after': first['next_after']})
             self.assertEqual(wrong.status_code, 410)
 
+    def test_capacitor_local_origins_are_in_cors_allow_list(self):
+        for origin in ("https://localhost", "capacitor://localhost"):
+            response = self.client.options(
+                "/api/news/technology",
+                headers={"Origin": origin, "Access-Control-Request-Method": "GET"},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers.get("access-control-allow-origin"), origin)
+
     def test_search_pagination_uses_same_results(self):
         articles = [dict(url=f'https://example.org/{i}', title=f'Result {i}') for i in range(25)]
         with patch('app.main._search_sources', return_value=articles) as fetch:

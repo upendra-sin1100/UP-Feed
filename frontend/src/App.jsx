@@ -409,6 +409,23 @@ export default function App() {
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMenuStyle, setMoreMenuStyle] = useState(null)
   const [headerCompact, setHeaderCompact] = useState(false)
+  const [installPrompt, setInstallPrompt] = useState(null)
+  const [installHelpOpen, setInstallHelpOpen] = useState(false)
+  const [isStandaloneApp, setIsStandaloneApp] = useState(() =>
+    typeof window !== 'undefined' && (
+      window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true
+    ),
+  )
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 700px)').matches,
+  )
+  const [isInstallBannerDismissed, setIsInstallBannerDismissed] = useState(() => {
+    try { return window.sessionStorage.getItem('upfeed-install-dismissed') === '1' }
+    catch { return false }
+  })
+  const isAppleMobile = typeof navigator !== 'undefined'
+    && (/iPad|iPhone|iPod/i.test(navigator.userAgent)
+      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
 
   // Translation states per-article: { [articleId]: { loading, text } }
   const [translations, setTranslations] = useState({})
@@ -419,6 +436,47 @@ export default function App() {
   const refreshTimer = useRef(null)
   const sentinelRef = useRef(null)   // infinite scroll sentinel
   const readerRequest = useRef(0)
+
+  useEffect(() => {
+    if (Capacitor.isNativePlatform()) return undefined
+
+    const viewport = window.matchMedia('(max-width: 700px)')
+    const updateViewport = event => setIsMobileViewport(event.matches)
+    const handleInstallPrompt = event => {
+      event.preventDefault()
+      setInstallPrompt(event)
+    }
+    const handleInstalled = () => setIsStandaloneApp(true)
+    viewport.addEventListener?.('change', updateViewport)
+    window.addEventListener('beforeinstallprompt', handleInstallPrompt)
+    window.addEventListener('appinstalled', handleInstalled)
+    return () => {
+      viewport.removeEventListener?.('change', updateViewport)
+      window.removeEventListener('beforeinstallprompt', handleInstallPrompt)
+      window.removeEventListener('appinstalled', handleInstalled)
+    }
+  }, [])
+
+  const dismissInstallBanner = () => {
+    setIsInstallBannerDismissed(true)
+    try { window.sessionStorage.setItem('upfeed-install-dismissed', '1') }
+    catch { /* The banner can still be dismissed if storage is unavailable. */ }
+  }
+
+  const promptToInstall = async () => {
+    if (!installPrompt) {
+      setInstallHelpOpen(open => !open)
+      return
+    }
+    try {
+      await installPrompt.prompt()
+      const choice = await installPrompt.userChoice
+      setInstallPrompt(null)
+      if (choice?.outcome === 'accepted') dismissInstallBanner()
+    } catch {
+      setInstallHelpOpen(true)
+    }
+  }
 
   useEffect(() => {
     const onExpired = () => {
@@ -1276,6 +1334,28 @@ export default function App() {
           )}
         </nav>
       </header>
+
+      {!Capacitor.isNativePlatform() && isMobileViewport && !isStandaloneApp && !isInstallBannerDismissed && (
+        <aside className="install-banner" aria-label="Install UpFeed">
+          <div className="install-banner__copy">
+            <strong>Take UpFeed with you</strong>
+            <p>Install for a quicker, full-screen reading experience.</p>
+            {installHelpOpen && (
+              <p className="install-banner__help" role="status">
+                {isAppleMobile
+                  ? 'Tap Share, then choose “Add to Home Screen”.'
+                  : 'Open your browser menu and choose “Install app” or “Add to Home screen”.'}
+              </p>
+            )}
+          </div>
+          <div className="install-banner__actions">
+            <button type="button" className="install-banner__button" onClick={promptToInstall}>
+              {installPrompt ? 'Install app' : 'How to install'}
+            </button>
+            <button type="button" className="install-banner__dismiss" aria-label="Dismiss install suggestion" onClick={dismissInstallBanner}>×</button>
+          </div>
+        </aside>
+      )}
 
       {showWelcome && user && <section className="welcome-banner" role="status">
         <span className="welcome-check" aria-hidden="true">✓</span>

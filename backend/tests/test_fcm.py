@@ -72,6 +72,40 @@ class FcmTests(unittest.TestCase):
         self.assertEqual(summary['sent'], 1)
         self.assertEqual(sends, ['device-token'])
 
+    def test_native_devices_only_receive_matching_user_interests(self):
+        tech_article = {**VERIFIED_ARTICLE, 'id': 'a' * 64, 'category': 'technology', 'url': 'https://example.test/tech'}
+        sports_article = {**VERIFIED_ARTICLE, 'id': 'b' * 64, 'category': 'sports', 'url': 'https://example.test/sports'}
+        other_user = '22222222-2222-4222-8222-222222222222'
+        client = _client(
+            [tech_article, sports_article],
+            [
+                {'user_id': USER_ID, 'interests': ['technology'], 'allow_unverified_push': False},
+                {'user_id': other_user, 'interests': ['sports'], 'allow_unverified_push': False},
+            ],
+            [],
+            [
+                {'article_hash': tech_article['id'], 'result': {'verdict': 'verified'}},
+                {'article_hash': sports_article['id'], 'result': {'verdict': 'verified'}},
+            ],
+        )
+        client.data[push.FCM_DEVICES_TABLE] = [
+            {'user_id': USER_ID, 'token': 'token-user-tech'},
+            {'user_id': other_user, 'token': 'token-user-sports'},
+        ]
+        sends = []
+        with patch('app.push._database_client', return_value=client), \
+                patch('app.push._load_fcm_credentials', return_value=('mock-project', object(), lambda: None)), \
+                patch('app.push._send_fcm_notification', side_effect=lambda *_args: sends.append((_args[3], _args[4]['url']))):
+            summary = push.send_new_article_notifications([tech_article['id'], sports_article['id']])
+        self.assertEqual(summary['native_sent'], 2)
+        self.assertEqual(
+            set(sends),
+            {
+                ('token-user-tech', tech_article['url']),
+                ('token-user-sports', sports_article['url']),
+            },
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

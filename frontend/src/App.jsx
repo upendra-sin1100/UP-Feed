@@ -980,7 +980,7 @@ export default function App() {
     setReaderArticle(article)
     setReaderImageFailed(false)
     setVerdictDetailsOpen(false)
-    const fallback = { title: article.title, full_text: article.description || '', image_url: article.image_url, content_status: 'preview', message: 'This publisher could not be loaded here. Open the original article to continue reading.' }
+    const fallback = { title: article.title, full_text: article.description || '', image_url: article.image_url, content_status: 'preview' }
     const requestId = ++readerRequest.current
     setIsReading(true); setReaderData(null); setReaderHindi(null); setReaderTranslating(false); setReaderUrl(url); setIsSpeaking(false); setSpeakLang('en'); stopSpeech()
     try {
@@ -1003,7 +1003,7 @@ export default function App() {
         })
         setReaderUrl(fetched.url || url)
       } else {
-        setReaderData({ ...fallback, message: data.message || fallback.message })
+        setReaderData(fallback)
       }
     } catch {
       if (requestId !== readerRequest.current) return
@@ -1484,7 +1484,6 @@ export default function App() {
                     <span className="modal-label">Article reader</span>
                     <a className="reader-original" href={readerUrl} target="_blank" rel="noopener noreferrer">Open original article <ArrowUpRight size={16} /></a>
                   </div>
-                  {readerData.content_status === 'preview' && <p className="reader-notice" role="status">{readerData.message}</p>}
                   <div className="reader-image-wrap">
                     {readerData.image_url && !readerImageFailed ? (
                       <img className="reader-image" src={readerData.image_url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setReaderImageFailed(true)} />

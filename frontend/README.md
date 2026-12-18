@@ -58,8 +58,8 @@ native callback is handled by Capacitor's app URL event.
 ### Debug APK
 
 In Android Studio, choose **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-The APK is normally at
-`android/app/build/outputs/apk/debug/app-debug.apk`.
+The APK is at
+`android/app/build/outputs/apk/debug/UpFeed-debug.apk`.
 
 ### Signed release AAB
 

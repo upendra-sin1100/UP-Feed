@@ -240,10 +240,11 @@ curl --fail-with-body --request POST "$UPFEED_API_URL/run" \
   --header "X-Cron-Token: $CRON_SECRET"
 ```
 
-In the cron provider, set `UPFEED_API_URL` to the backend base URL and
-`CRON_SECRET` to the same value configured on the backend. Replace the three
-manual Python pipeline commands with this single request; install dependencies
-at deploy/build time, not on each cron run.
+The GitHub Actions **Hourly UpFeed Render Pipeline** calls
+`https://upfeed.onrender.com/health` and then posts to `/run`. Set the Actions
+secret `CRON_SECRET` to the same value configured on the Render backend. The
+Render URL is configured in the workflow, so the `UPFEED_API_URL` GitHub secret
+is no longer used.
 
 ### Frontend (`frontend/.env`)
 
@@ -436,7 +437,7 @@ docker-compose up
 ```
 
 ### Manual
-1. Deploy backend to Heroku, Railway, or similar
+1. Deploy the backend to Render using `render.yaml`
 2. Deploy frontend to Vercel, Netlify, or GitHub Pages
 3. Update `.env` variables in production
 

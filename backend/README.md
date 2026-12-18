@@ -1,19 +1,14 @@
----
-title: Up Feed API
-sdk: docker
-app_port: 7860
----
-
 # Up Feed API
 
-This Docker image runs the Up Feed FastAPI backend on port 7860 as a non-root
-user. Headline similarity uses deterministic 384-dimensional NumPy hashing
-vectors; no model is downloaded and no PyTorch runtime is installed.
+The production FastAPI backend runs on Render. The repository's `render.yaml`
+configures the `upfeed-backend` web service, which starts the app with Uvicorn.
+Headline similarity uses deterministic 384-dimensional NumPy hashing vectors;
+no model is downloaded and no PyTorch runtime is installed.
 
-## Space variables and secrets
+## Render variables and secrets
 
-In the Space's **Settings → Variables and secrets**, copy the values already
-configured for the Render backend. Do not put secret values in this repository.
+In the Render service's **Environment** settings, configure the values needed
+by your deployment. Do not put secret values in this repository.
 Mark credentials and private keys as **Secrets**; use **Variables** for
 non-sensitive configuration.
 
@@ -50,12 +45,13 @@ example `https://up-feed.vercel.app,http://localhost:5173`. The production
 frontend origin is always allowed by the backend; the current local development
 origin is included in the default list.
 
-## GitHub Actions deployment
+## GitHub Actions pipeline
 
-Add a GitHub Actions **secret** named `HF_TOKEN` with write access to the Space,
-and a repository **variable** named `HF_SPACE` containing
-`username/space-name`. The Hugging Face workflow is manual-only; it does not
-deploy when code is pushed.
+The scheduled **Hourly UpFeed Render Pipeline** checks
+`https://upfeed.onrender.com/health`, then posts to `/run`. Add a GitHub Actions
+secret named `CRON_SECRET` with the same value as the Render service's
+`CRON_SECRET`. The backend URL is defined in the workflow; no
+`UPFEED_API_URL` GitHub secret is needed.
 
 ## Reset embeddings from the previous model
 
@@ -71,16 +67,14 @@ rerun if they have already been applied.
 No environment changes are required. `ARTICLE_SIMILARITY_THRESHOLD` is
 optional; the default is tuned for the added headline-pair tests.
 
-## URLs to update after deployment
+## URLs and deployment settings
 
-The Space API URL is `https://<username>-<space-name>.hf.space`. Update:
+The production API URL is `https://upfeed.onrender.com`. Configure:
 
-- `VITE_API_URL` in the Vercel project settings to the Space API URL, then
-  redeploy the frontend.
+- `VITE_API_URL` in Vercel to this Render URL, then redeploy the frontend.
 - `VITE_API_URL` in `frontend/.env` for local development, if desired.
-- The GitHub Actions `UPFEED_API_URL` secret used by the scheduled pipeline
-  workflow to the Space API URL.
-- `CORS_ALLOWED_ORIGINS` in Space settings to include
+- `CRON_SECRET` in GitHub Actions to match the Render service secret.
+- `CORS_ALLOWED_ORIGINS` in Render to include
   `https://up-feed.vercel.app` and any local frontend origin you use.
 
 The backend also allows Capacitor's Android WebView origins

@@ -288,7 +288,7 @@ Render backend before building the app.
 
 ### Build the Android app
 
-Prerequisites: **Node.js 20+**, **JDK 17**, and **Android Studio** (with Android SDK + Build-Tools + Platform matching `frontend/android/variables.gradle`).
+Prerequisites: **Node.js 20+**, **JDK 21**, and **Android Studio** (with Android SDK + Build-Tools + Platform matching `frontend/android/variables.gradle`). Set Android Studio's **Gradle JDK** to JDK 21.
 
 1. Ensure `frontend/.env` sets `VITE_API_URL=https://upfeed.onrender.com`.
 2. Sync the web build into the Android project:
@@ -302,7 +302,7 @@ Prerequisites: **Node.js 20+**, **JDK 17**, and **Android Studio** (with Android
    cd android
    ./gradlew assembleDebug   # Windows: gradlew.bat assembleDebug
    ```
-   Output: `frontend/android/app/build/outputs/apk/debug/app-debug.apk`.
+   Output (local build file): `frontend/android/app/build/outputs/apk/debug/UpFeed-debug.apk` (the APK uses the UpFeed name).
    If `frontend/android/app/google-services.json` is absent, the Google Services plugin is skipped so the APK still builds (native push stays disabled until you add it).
 4. Build a **signed release AAB**:
    - Generate an upload keystore (outside Git):
@@ -321,8 +321,8 @@ Prerequisites: **Node.js 20+**, **JDK 17**, and **Android Studio** (with Android
 
 In Android Studio, open the project with `npm run android:open`, wait for Gradle
 sync, then choose **Build → Build Bundle(s) / APK(s) → Build APK(s)**. Android
-Studio reports the APK, normally
-`frontend/android/app/build/outputs/apk/debug/app-debug.apk`.
+Studio reports the APK at
+`frontend/android/app/build/outputs/apk/debug/UpFeed-debug.apk`.
 
 #### Build a signed release AAB (Android Studio)
 

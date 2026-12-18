@@ -10,7 +10,7 @@ import { Capacitor } from '@capacitor/core'
 import { PushNotifications } from '@capacitor/push-notifications'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Browser } from '@capacitor/browser'
-import { StatusBar, Style } from '@capacitor/status-bar'
+import { StatusBar } from '@capacitor/status-bar'
 import AuthModal from './AuthModal'
 import { Search, Sun, Moon, RefreshCw, ArrowUpRight, Bookmark, Newspaper, Bell, BellRing, Settings, LogOut, LogIn, Share2, Check, Trash2, Heart } from 'lucide-react'
 
@@ -504,9 +504,8 @@ export default function App() {
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
-    StatusBar.setStyle({ style: darkMode ? Style.Light : Style.Dark }).catch(() => {})
-    StatusBar.setBackgroundColor({ color: darkMode ? '#141412' : '#f7f5ef' }).catch(() => {})
-  }, [darkMode])
+    StatusBar.hide().catch(() => {})
+  }, [])
 
   // ── Theme sync (system default on first load, persist user toggle) ──
   useEffect(() => {

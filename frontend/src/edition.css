@@ -39,7 +39,9 @@
 .feed { gap: 24px; }
 .card--hero { grid-template-columns: 1.1fr 1fr; box-shadow: none; min-height: 370px; }
 .card__body--hero { padding: 36px; }
+.card__body, .card__body--hero { min-width: 0; }
 .card__title--hero { font-size: clamp(25px, 2.5vw, 34px); line-height: 1.2; letter-spacing: -.8px; }
+.card__title, .card__title--hero, .card__desc { min-width: 0; overflow-wrap: anywhere; }
 .card__label { border: 0; padding: 0; font-size: 9px; letter-spacing: .2em; }
 .card__desc { line-height: 1.6; }
 .card:hover { box-shadow: var(--shadow-card); transform: translateY(-2px); }

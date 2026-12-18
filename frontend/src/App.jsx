@@ -12,7 +12,7 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { Browser } from '@capacitor/browser'
 import { StatusBar, Style } from '@capacitor/status-bar'
 import AuthModal from './AuthModal'
-import { Search, Sun, Moon, RefreshCw, ArrowUpRight, Bookmark, Newspaper } from 'lucide-react'
+import { Search, Sun, Moon, RefreshCw, ArrowUpRight, Bookmark, Newspaper, Bell, BellRing, Settings, LogOut, LogIn, Share2, Check, Trash2, Heart } from 'lucide-react'
 
 const REFRESH_INTERVAL = 3 * 60 * 1000 // Poll for fresh stories every 3 minutes
 
@@ -1136,8 +1136,6 @@ export default function App() {
             </div>
           </div>
           <div className="header-controls">
-            {user ? <div className="account-controls"><span title={user.email}>{user.email}</span><button disabled={!preferencesLoaded} onClick={() => setPreferencesOpen(true)}>Settings</button><button disabled={!preferencesLoaded || pushEnabling} onClick={pushStatus === 'On' ? disablePushNotifications : enablePushNotifications}>{pushEnabling ? 'Updating…' : pushStatus === 'On' ? 'Notifications on' : 'Enable notifications'}</button><button onClick={signOut}>Sign out</button></div>
-              : <button className="account-button" disabled={authLoading} onClick={() => setAuthOpen(true)}>{authLoading ? 'Loading account…' : 'Sign in'}</button>}
             <div className="search-wrap">
               <input aria-label="Search stories" className="search-input" placeholder="Search stories…"
                 value={searchQuery}
@@ -1148,51 +1146,96 @@ export default function App() {
                 }}
               />
               {searchQuery && <button aria-label="Clear search" className="search-clear" onClick={() => { setSearchQuery(''); setSearchActive(false) }}>×</button>}
-              <button className="search-icon" aria-label="Submit search" onClick={() => runSearch(searchQuery)}><Search size={18} /></button>
+              <button className="search-icon" aria-label="Submit search" onClick={() => runSearch(searchQuery)}><Search size={17} /></button>
             </div>
-            <button aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"} className="theme-toggle" onClick={toggleTheme}>
-              {darkMode ? <Sun size={19} /> : <Moon size={19} />}
-            </button>
+            <div className="header-action-group">
+              {user ? (
+                <div className="account-controls">
+                  <span className="account-email" title={user.email}>{user.email}</span>
+                  <button
+                    type="button"
+                    className={`header-icon-btn ${pushStatus === 'On' ? 'is-active' : ''}`}
+                    disabled={!preferencesLoaded || pushEnabling}
+                    aria-pressed={pushStatus === 'On'}
+                    aria-label={pushEnabling ? 'Updating notifications' : pushStatus === 'On' ? 'Notifications on (click to turn off)' : 'Enable notifications'}
+                    title={pushEnabling ? 'Updating…' : pushStatus === 'On' ? 'Notifications on' : 'Enable notifications'}
+                    onClick={pushStatus === 'On' ? disablePushNotifications : enablePushNotifications}
+                  >
+                    {pushStatus === 'On' ? <BellRing size={17} /> : <Bell size={17} />}
+                    {pushStatus === 'On' && <span className="header-icon-dot" aria-hidden="true" />}
+                  </button>
+                  <button
+                    type="button"
+                    className="header-icon-btn"
+                    disabled={!preferencesLoaded}
+                    aria-label="Settings"
+                    title="Settings"
+                    onClick={() => setPreferencesOpen(true)}
+                  >
+                    <Settings size={17} />
+                  </button>
+                  <button
+                    type="button"
+                    className="header-icon-btn"
+                    aria-label="Sign out"
+                    title={user.email ? `Sign out (${user.email})` : 'Sign out'}
+                    onClick={signOut}
+                  >
+                    <LogOut size={17} />
+                  </button>
+                </div>
+              ) : (
+                <button type="button" className="account-button" disabled={authLoading} onClick={() => setAuthOpen(true)}>
+                  <LogIn size={15} aria-hidden="true" />
+                  <span>{authLoading ? 'Loading…' : 'Sign in'}</span>
+                </button>
+              )}
+              <button aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"} title={darkMode ? "Switch to light theme" : "Switch to dark theme"} className="theme-toggle header-icon-btn" onClick={toggleTheme}>
+                {darkMode ? <Sun size={17} /> : <Moon size={17} />}
+              </button>
+            </div>
           </div>
         </div>
 
         <nav className="genre-tabs">
-          {PRIMARY_TABS.map(t => (
-            <button key={t.slug} className={`tab-btn ${activeTab === t.slug && !searchActive ? 'active' : ''}`}
-              onClick={() => switchTab(t.slug)}>{t.label}</button>
-          ))}
+          <div className="genre-tabs__categories">
+            {PRIMARY_TABS.map(t => (
+              <button key={t.slug} className={`tab-btn ${activeTab === t.slug && !searchActive ? 'active' : ''}`}
+                onClick={() => switchTab(t.slug)}>{t.label}</button>
+            ))}
 
-          {/* More dropdown */}
-          <div className="more-dropdown" ref={moreRef}>
-            <button
-              ref={moreButtonRef}
-              className={`tab-btn more-btn ${MORE_TABS.some(t => t.slug === activeTab) && !searchActive ? 'active' : ''}`}
-              onClick={() => setMoreOpen(o => !o)}
-            >
-              <span className="more-btn__label">More</span>
-              <span className="more-btn__value">{MORE_TABS.some(t => t.slug === activeTab) ? activeTabLabel : 'Select'}</span>
-              <span className="more-btn__caret">▾</span>
-            </button>
-            {moreOpen && (
-              <div className="more-menu" style={moreMenuStyle || undefined}>
-                {MORE_TABS.map(t => (
-                  <button key={t.slug} className={`more-item ${activeTab === t.slug ? 'active' : ''}`}
-                    onClick={() => switchTab(t.slug)}>{t.label}</button>
-                ))}
-              </div>
-            )}
+            {/* More dropdown */}
+            <div className="more-dropdown" ref={moreRef}>
+              <button
+                ref={moreButtonRef}
+                className={`tab-btn more-btn ${MORE_TABS.some(t => t.slug === activeTab) && !searchActive ? 'active' : ''}`}
+                onClick={() => setMoreOpen(o => !o)}
+              >
+                <span className="more-btn__label">More</span>
+                <span className="more-btn__value">{MORE_TABS.some(t => t.slug === activeTab) ? activeTabLabel : 'Select'}</span>
+                <span className="more-btn__caret">▾</span>
+              </button>
+              {moreOpen && (
+                <div className="more-menu" style={moreMenuStyle || undefined}>
+                  {MORE_TABS.map(t => (
+                    <button key={t.slug} className={`more-item ${activeTab === t.slug ? 'active' : ''}`}
+                      onClick={() => switchTab(t.slug)}>{t.label}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="tab-divider" />
+
+            {/* Saved */}
+            <button className={`tab-btn tab-saved ${isSavedView && !searchActive ? 'active' : ''}`}
+              onClick={() => switchTab('saved')}><Bookmark size={14} /> Saved</button>
           </div>
-
-          <div className="tab-divider" />
-
-          {/* Saved */}
-          <button className={`tab-btn tab-saved ${isSavedView && !searchActive ? 'active' : ''}`}
-            onClick={() => switchTab('saved')}><Bookmark size={14} /> Saved</button>
 
           {/* Sort pills */}
           {!isSavedView && !searchActive && (
             <>
-              <div className="tab-divider" />
+              <div className="tab-divider tab-divider--sort" />
               <div className="sort-pills">
                 {['latest', 'hot', 'trending', 'top'].map(s => (
                   <button key={s} className={`sort-pill ${sortMode === s ? 'active' : ''}`}
@@ -1208,14 +1251,13 @@ export default function App() {
                   Verified only
                 </button>
               </div>
-
             </>
           )}
 
           {/* Collection filter tabs in saved view */}
           {isSavedView && (
             <>
-              <div className="tab-divider" />
+              <div className="tab-divider tab-divider--sort" />
               <div className="coll-tabs">
                 <button className={`coll-tab ${activeColl === null ? 'active' : ''}`} onClick={() => setActiveColl(null)}>All</button>
                 {collections.map(c => (
@@ -1336,10 +1378,10 @@ export default function App() {
 
       <footer className="site-footer"><span><strong>UpFeed</strong> / Stay curious.</span><span>Read a little. Understand more.</span><button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>Back to top ↑</button></footer>
       <nav className="mobile-tab-bar" aria-label="Main navigation">
-        <button type="button" className={!isSavedView ? 'active' : ''} aria-current={!isSavedView ? 'page' : undefined} onClick={() => switchTab('technology')}><span aria-hidden="true">⌂</span>Feed</button>
-        <button type="button" className={isSavedView ? 'active' : ''} aria-current={isSavedView ? 'page' : undefined} onClick={() => switchTab('saved')}><Bookmark size={19} />Saved</button>
-        <button type="button" onClick={() => setPreferencesOpen(true)}><span aria-hidden="true">♡</span>Interests</button>
-        <button type="button" onClick={() => setPreferencesOpen(true)}><span aria-hidden="true">⚙</span>Settings</button>
+        <button type="button" className={!isSavedView ? 'active' : ''} aria-current={!isSavedView ? 'page' : undefined} onClick={() => switchTab('technology')}><Newspaper size={19} strokeWidth={1.9} /><span>Feed</span></button>
+        <button type="button" className={isSavedView ? 'active' : ''} aria-current={isSavedView ? 'page' : undefined} onClick={() => switchTab('saved')}><Bookmark size={19} strokeWidth={1.9} /><span>Saved</span></button>
+        <button type="button" onClick={() => { if (!user) setAuthOpen(true); else setPreferencesOpen(true) }}><Heart size={19} strokeWidth={1.9} /><span>Interests</span></button>
+        <button type="button" onClick={() => { if (!user) setAuthOpen(true); else setPreferencesOpen(true) }}><Settings size={19} strokeWidth={1.9} /><span>Settings</span></button>
       </nav>
       {/* Collection picker */}
       {user && (collPickerFor || pendingSave) && (
@@ -1529,22 +1571,24 @@ function ArticleCard({ article, hero, isSavedView, busyIds, savedUrls, translati
           {displayDesc && <p className="card__desc">{displayDesc}</p>}
           <div className="story-meta"><span className="card__source">{article.source || 'Saved story'}</span>{published && <time dateTime={published.toISOString()} title={published.toLocaleString()}>{published.toLocaleDateString([], { month: 'short', day: 'numeric' })} · {published.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}</div>
           <div className="card__actions">
-            <a className="source-link" href={article.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} aria-label="Open original article"><ArrowUpRight size={16} /></a>
-            <button className="read-btn">Read & Summarize →</button>
+            <button type="button" className="read-btn" onClick={e => { e.stopPropagation(); onRead(article) }}>Read & Summarize →</button>
+            <a className="source-link" href={article.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} aria-label="Open original article" title="Open original article"><ArrowUpRight size={16} /></a>
             <button
+              type="button"
               className={`icon-btn icon-btn--translate ${isTranslated ? 'icon-btn--translated' : ''}`}
               onClick={handleTranslateClick}
               disabled={isTranslating}
               title={isTranslated ? 'Show original' : 'Translate to Hindi'}
+              aria-label={isTranslated ? 'Show original' : 'Translate to Hindi'}
             >
               {isTranslating ? '…' : isTranslated ? 'A' : 'अ'}
             </button>
             {isSavedView ? (
-              <button className="icon-btn icon-btn--remove" onClick={e => { e.stopPropagation(); onRemove(article.id) }} disabled={isBusy}>{isBusy ? '…' : '✕ Remove'}</button>
+              <button type="button" className="icon-btn icon-btn--remove" onClick={e => { e.stopPropagation(); onRemove(article.id) }} disabled={isBusy} aria-label="Remove saved story" title="Remove from saved"><Trash2 size={15} /></button>
             ) : (
               <>
-                <button className="icon-btn" onClick={e => { e.stopPropagation(); onSave(article) }} disabled={isBusy} title={isBookmarked ? "Saved — change collection" : "Save story"} aria-label={isBookmarked ? "Saved — change collection" : "Save story"} aria-pressed={isBookmarked}>{isBusy ? '…' : isBookmarked ? '✓' : '⊙'}</button>
-                <button className="icon-btn" onClick={e => { e.stopPropagation(); onShare(article) }} title="Share">↗</button>
+                <button type="button" className="icon-btn" onClick={e => { e.stopPropagation(); onSave(article) }} disabled={isBusy} title={isBookmarked ? "Saved — change collection" : "Save story"} aria-label={isBookmarked ? "Saved — change collection" : "Save story"} aria-pressed={isBookmarked}>{isBusy ? '…' : isBookmarked ? <Check size={16} /> : <Bookmark size={15} />}</button>
+                <button type="button" className="icon-btn" onClick={e => { e.stopPropagation(); onShare(article) }} title="Share" aria-label="Share story"><Share2 size={15} /></button>
               </>
             )}
           </div>
@@ -1564,29 +1608,33 @@ function ArticleCard({ article, hero, isSavedView, busyIds, savedUrls, translati
         {displayDesc && <p className="card__desc card__desc--grid">{displayDesc}</p>}
         <div className="story-meta"><span className="card__source">{article.source || 'Saved story'}</span>{published && <time dateTime={published.toISOString()} title={published.toLocaleString()}>{published.toLocaleDateString([], { month: 'short', day: 'numeric' })} · {published.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}</div>
         <div className="card__actions">
-            <a className="source-link" href={article.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} aria-label="Open original article"><ArrowUpRight size={16} /></a>
+          <button type="button" className="read-btn read-btn--compact" onClick={e => { e.stopPropagation(); onRead(article) }}>Read →</button>
+          <a className="source-link" href={article.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} aria-label="Open original article" title="Open original article"><ArrowUpRight size={16} /></a>
           <button
+            type="button"
             className={`icon-btn icon-btn--translate ${isTranslated ? 'icon-btn--translated' : ''}`}
             onClick={handleTranslateClick}
             disabled={isTranslating}
             title={isTranslated ? 'Show original' : 'Translate to Hindi'}
+            aria-label={isTranslated ? 'Show original' : 'Translate to Hindi'}
           >
             {isTranslating ? '…' : isTranslated ? 'A' : 'अ'}
           </button>
           {isSavedView ? (
             <button
-              className="icon-btn icon-btn--remove icon-btn--remove-grid"
+              type="button"
+              className="icon-btn icon-btn--remove"
               aria-label="Remove saved story"
               title="Remove from saved"
               onClick={e => { e.stopPropagation(); onRemove(article.id) }}
               disabled={isBusy}
             >
-              {isBusy ? '…' : '✕ Remove'}
+              {isBusy ? '…' : <Trash2 size={15} />}
             </button>
           ) : (
             <>
-              <button className="icon-btn" onClick={e => { e.stopPropagation(); onSave(article) }} disabled={isBusy} title={isBookmarked ? "Saved — change collection" : "Save story"} aria-label={isBookmarked ? "Saved — change collection" : "Save story"} aria-pressed={isBookmarked}>{isBusy ? '…' : isBookmarked ? '✓' : '⊙'}</button>
-              <button className="icon-btn" onClick={e => { e.stopPropagation(); onShare(article) }} title="Share">↗</button>
+              <button type="button" className="icon-btn" onClick={e => { e.stopPropagation(); onSave(article) }} disabled={isBusy} title={isBookmarked ? "Saved — change collection" : "Save story"} aria-label={isBookmarked ? "Saved — change collection" : "Save story"} aria-pressed={isBookmarked}>{isBusy ? '…' : isBookmarked ? <Check size={16} /> : <Bookmark size={15} />}</button>
+              <button type="button" className="icon-btn" onClick={e => { e.stopPropagation(); onShare(article) }} title="Share" aria-label="Share story"><Share2 size={15} /></button>
             </>
           )}
         </div>

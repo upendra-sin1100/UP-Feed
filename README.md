@@ -286,14 +286,45 @@ Render backend before building the app.
    and plugins to Android. No React Router is used; the app keeps the root
    route, and Capacitor handles native authentication deep links.
 
-#### Build a debug APK
+### Build the Android app
+
+Prerequisites: **Node.js 20+**, **JDK 17**, and **Android Studio** (with Android SDK + Build-Tools + Platform matching `frontend/android/variables.gradle`).
+
+1. Ensure `frontend/.env` sets `VITE_API_URL=https://upfeed.onrender.com`.
+2. Sync the web build into the Android project:
+   ```bash
+   cd frontend
+   npm install
+   npm run android:sync
+   ```
+3. Build a **debug APK** from `frontend/android/`:
+   ```bash
+   cd android
+   ./gradlew assembleDebug   # Windows: gradlew.bat assembleDebug
+   ```
+   Output: `frontend/android/app/build/outputs/apk/debug/app-debug.apk`.
+   If `frontend/android/app/google-services.json` is absent, the Google Services plugin is skipped so the APK still builds (native push stays disabled until you add it).
+4. Build a **signed release AAB**:
+   - Generate an upload keystore (outside Git):
+     ```bash
+     keytool -genkeypair -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upfeed
+     ```
+   - Copy `frontend/android/keystore.properties.example` to `frontend/android/keystore.properties` (git-ignored) and set `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` (or set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`).
+   - Run:
+     ```bash
+     cd frontend/android
+     ./gradlew bundleRelease   # Windows: gradlew.bat bundleRelease
+     ```
+   Output: `frontend/android/app/build/outputs/bundle/release/app-release.aab`.
+
+#### Build a debug APK (Android Studio)
 
 In Android Studio, open the project with `npm run android:open`, wait for Gradle
 sync, then choose **Build → Build Bundle(s) / APK(s) → Build APK(s)**. Android
 Studio reports the APK, normally
 `frontend/android/app/build/outputs/apk/debug/app-debug.apk`.
 
-#### Build a signed release AAB
+#### Build a signed release AAB (Android Studio)
 
 Choose **Build → Generate Signed Bundle / APK**, select **Android App Bundle**,
 then select or create a keystore. Keep the keystore and passwords outside Git
